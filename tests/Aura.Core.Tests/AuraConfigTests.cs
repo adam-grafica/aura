@@ -11,8 +11,9 @@ public class AuraConfigTests
         Assert.Equal(90, c.AcBrightness);
         Assert.Equal(55, c.DcBrightness);
         Assert.Equal(TimeSpan.FromMinutes(20), c.HibernateAfter);
-        Assert.Equal(20, c.BurstForegroundCpuPercent);
-        Assert.Equal(TimeSpan.FromSeconds(10), c.BurstDuration);
+        Assert.Equal(20, c.DemandEnterForegroundCpuPercent);
+        Assert.Equal(TimeSpan.FromSeconds(2), c.DemandEnterAfter);
+        Assert.Equal(TimeSpan.FromSeconds(20), c.DemandReleaseAfter);
     }
 
     [Theory]

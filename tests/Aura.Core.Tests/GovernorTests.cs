@@ -39,90 +39,96 @@ public class GovernorTests
     }
 
     [Fact]
-    public async Task DcForegroundLoad_BurstsThenReturnsToEco()
+    public async Task DcSustainedLoad_StaysInPerformanceWithoutFlapping()
     {
         var (gov, clock, sensor, actuator, _) = Build(ac: false);
-        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 30, totalCpu: 40);
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 45, totalCpu: 55, active: true);
 
         await gov.TickAsync(default);
-        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
-
         clock.Advance(TimeSpan.FromSeconds(2));
         await gov.TickAsync(default);
         Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
 
-        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 0, totalCpu: 5);
-        clock.Advance(TimeSpan.FromSeconds(11));
-        await gov.TickAsync(default);
+        var overlayCalls = actuator.Calls.Count(x => x.StartsWith("overlay:", StringComparison.Ordinal));
 
-        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
-        Assert.Equal(OverlayGuids.Eco, actuator.ActualOverlay);
+        // Seis minutos de carga sostenida: antes esto eran tres rafagas con su reentrada.
+        for (var i = 0; i < 72; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(5));
+            await gov.TickAsync(default);
+        }
+
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+        Assert.Equal(overlayCalls, actuator.Calls.Count(x => x.StartsWith("overlay:", StringComparison.Ordinal)));
     }
 
     [Fact]
-    public async Task Burst_DoesNotDuplicateOverlayCalls()
-    {
-        var (gov, clock, sensor, actuator, _) = Build(ac: false);
-        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 40, totalCpu: 45);
-
-        await gov.TickAsync(default);
-        clock.Advance(TimeSpan.FromSeconds(2));
-        await gov.TickAsync(default);
-
-        var afterBurst = actuator.Calls.Count(x => x.StartsWith("overlay:", StringComparison.Ordinal));
-        clock.Advance(TimeSpan.FromSeconds(1));
-        await gov.TickAsync(default);
-        var afterAnotherTick = actuator.Calls.Count(x => x.StartsWith("overlay:", StringComparison.Ordinal));
-
-        Assert.Equal(afterBurst, afterAnotherTick);
-    }
-
-    [Fact]
-    public async Task Burst_RespectsCooldown_WhenForegroundStaysHot()
+    public async Task DcQuiet_ReleasesOnlyAfterCalmWindow()
     {
         var (gov, clock, sensor, _, _) = Build(ac: false);
-        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 60, totalCpu: 60);
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 45, totalCpu: 55, active: true);
 
         await gov.TickAsync(default);
         clock.Advance(TimeSpan.FromSeconds(2));
         await gov.TickAsync(default);
         Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
 
-        // Pasada la rafaga, el foreground sigue caliente: no debe re-disparar durante el enfriamiento.
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 0, totalCpu: 3, active: false);
+
+        // Un hueco corto dentro de la ventana no saca al equipo de Performance.
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+
+        // Agotada la ventana de calma, vuelve a Eco.
         clock.Advance(TimeSpan.FromSeconds(15));
         await gov.TickAsync(default);
         Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
-
-        clock.Advance(TimeSpan.FromSeconds(30));
-        await gov.TickAsync(default);
-        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
-
-        // Cumplido el enfriamiento (2 min desde el fin de la rafaga), vuelve a permitir una rafaga.
-        clock.Advance(TimeSpan.FromSeconds(90));
-        await gov.TickAsync(default);
-        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
     }
 
     [Fact]
-    public async Task Burst_HysteresisAvoidsFlappingAtThreshold()
+    public async Task DcSingleTickSpike_DoesNotEnterPerformance()
     {
         var (gov, clock, sensor, _, _) = Build(ac: false);
-        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 25, totalCpu: 30);
 
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 90, totalCpu: 95, active: true);
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+
+        // El pico dura un solo muestreo, menos que la rampa de entrada.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 0, totalCpu: 3, active: false);
+        await gov.TickAsync(default);
+
+        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+    }
+
+    [Fact]
+    public async Task DcOscillationAroundThreshold_DoesNotFlap()
+    {
+        var (gov, clock, sensor, actuator, _) = Build(ac: false);
+
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 40, totalCpu: 45, active: true);
         await gov.TickAsync(default);
         clock.Advance(TimeSpan.FromSeconds(2));
         await gov.TickAsync(default);
         Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
 
-        // Baja a 15% (por debajo del disparo, por encima del umbral de suelte): no debe re-disparar.
-        clock.Advance(TimeSpan.FromSeconds(12));
-        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 15, totalCpu: 20);
-        await gov.TickAsync(default);
-        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+        var afterEntry = actuator.Calls.Count(x => x.StartsWith("overlay:", StringComparison.Ordinal));
 
-        clock.Advance(TimeSpan.FromSeconds(2));
-        await gov.TickAsync(default);
-        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+        // Carga que oscila alrededor del umbral durante un minuto, con huecos mas cortos que la
+        // ventana de calma: el perfil no debe reentrar ni volver a Eco.
+        for (var i = 0; i < 20; i++)
+        {
+            var hot = i % 2 == 0;
+            sensor.Snapshot = hot
+                ? FakeSensor.Make(ac: false, foregroundCpu: 40, totalCpu: 45, active: true)
+                : FakeSensor.Make(ac: false, foregroundCpu: 3, totalCpu: 8, active: false);
+            clock.Advance(TimeSpan.FromSeconds(3));
+            await gov.TickAsync(default);
+        }
+
+        Assert.Equal(afterEntry, actuator.Calls.Count(x => x.StartsWith("overlay:", StringComparison.Ordinal)));
     }
 
     [Fact]

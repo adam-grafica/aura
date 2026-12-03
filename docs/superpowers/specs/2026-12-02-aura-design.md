@@ -201,7 +201,9 @@ Cada 1 s: uso total de CPU (`GetSystemTimes`), CPU del proceso en primer plano, 
 
 **DC:**
 - Estado base Eco: overlay Better Battery-life, EPP 70, EcoQoS al fondo.
-- **Ráfaga:** si la app en primer plano usa > 20 % de CPU durante 2 s, **o** hay input en los últimos 2 s y la CPU total supera 50 %, cambiar a Balanced/Max Performance durante 10 s. **Enfriamiento mínimo de 2 min entre ráfagas** (medido en v0: con 5 s se dispararon 17 ráfagas en 8 min, ~67 % del tiempo en Performance, y el ahorro desapareció). Histéresis de 10 puntos para no re-disparar con oscilaciones alrededor del umbral.
+- **Seguimiento de demanda:** en batería el perfil sube a Performance cuando la app en primer plano usa > 20 % de CPU de forma sostenida 2 s, **o** hay input y la CPU total supera 50 %. Permanece ahí mientras la demanda continúe y suelta **solo tras 20 s de calma**, no al vencer un cronómetro.
+
+  Historial: v0 usaba ráfagas de 10 s con enfriamiento de 2 min. Medido en el log: 59 ráfagas en la primera hora con el binario sin enfriamiento (una cada 15–30 s), y 4 en 8 min con el enfriamiento correcto. Ambas versiones alternaban el overlay mientras el usuario trabajaba; cada cambio reconfigura core parking y boost y el equipo nunca se asienta. El modelo de demanda elimina la alternancia por construcción: la prueba de 6 min de carga sostenida no produce **ningún** cambio de overlay.
 - **Histéresis:** liberar la ráfaga tras 10 s con foreground < 10 %; duración mínima 10 s; no cambiar más de una vez cada 5 s.
 - **Presupuesto:** si batería < 40 %, la ráfaga no puede ser continua: 10 s activa / 10 s en Eco bajo carga sostenida. Si < 25 %, solo ráfagas de 5 s. Si < 15 %, Eco forzado y aviso.
 - **Inactividad > 120 s:** brillo al 30 %, EcoQoS al fondo, notificar solo una vez.

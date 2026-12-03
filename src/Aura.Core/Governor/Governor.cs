@@ -19,10 +19,8 @@ public sealed class Governor
     private bool _hasApplied;
     private DateTimeOffset _lastChange = DateTimeOffset.MinValue;
 
-    private DateTimeOffset? _foregroundHotSince;
-    private DateTimeOffset? _burstUntil;
-    private DateTimeOffset? _nextBurstAllowed;
-    private bool _burstLatched;
+    private DateTimeOffset? _demandHotSince;
+    private DateTimeOffset? _demandUntil;
 
     private DateTimeOffset? _thermalHighSince;
     private bool _thermalLatched;
@@ -79,8 +77,8 @@ public sealed class Governor
             HibernateRequested?.Invoke();
 
         var desired = ResolveDesired(snapshot, now);
-        var burstActive = _burstUntil is DateTimeOffset burstUntil && now < burstUntil;
-        var mayChange = now - _lastChange >= MinProfileInterval || burstActive;
+        var demandActive = _demandUntil is DateTimeOffset demandUntil && now < demandUntil;
+        var mayChange = now - _lastChange >= MinProfileInterval || demandActive;
 
         if (_forceApply || !_hasApplied || (desired != CurrentProfile && mayChange))
         {
@@ -112,48 +110,45 @@ public sealed class Governor
         if (snapshot.Source == PowerSource.Ac)
             return thermal ? PowerProfile.Balanced : PowerProfile.Performance;
 
-        updateBurst(snapshot, now, allow: snapshot.BatteryPercent < 0 || snapshot.BatteryPercent > _config.BatteryEcoPercent);
+        UpdateDemand(snapshot, now, allow: snapshot.BatteryPercent < 0 || snapshot.BatteryPercent > _config.BatteryEcoPercent);
 
         if (thermal) return PowerProfile.Balanced;
-        if (_burstUntil is DateTimeOffset until && now < until) return PowerProfile.Performance;
+        if (_demandUntil is DateTimeOffset until && now < until) return PowerProfile.Performance;
         return PowerProfile.Eco;
     }
 
-    private void updateBurst(in SensorSnapshot snapshot, DateTimeOffset now, bool allow)
+    /// <summary>
+    /// Sigue la demanda en vez de disparar rafagas con temporizador. Entra cuando la carga se
+    /// sostiene (rampa de <see cref="AuraConfig.DemandEnterAfter"/>) y solo suelta tras una
+    /// ventana de calma (<see cref="AuraConfig.DemandReleaseAfter"/>). Asi el perfil acompaña el
+    /// trabajo real —build, scroll, video— en vez de alternar Eco/Performance cada dos minutos.
+    /// </summary>
+    private void UpdateDemand(in SensorSnapshot snapshot, DateTimeOffset now, bool allow)
     {
-        var burstRunning = _burstUntil is DateTimeOffset until && now < until;
-
-        // El pestillo solo evita solapar rafagas; al terminar, el enfriamiento manda el ritmo.
-        if (!burstRunning) _burstLatched = false;
-
-        var hotThreshold = _config.BurstForegroundCpuPercent;
-        var coldThreshold = Math.Max(0, hotThreshold - 10);
-
-        // Histeresis: para empezar a contar hace falta el umbral alto; para dejar de contar,
-        // basta bajar 10 puntos. Evita reiniciar la rampa con oscilaciones de un tick.
-        var threshold = _foregroundHotSince is null ? hotThreshold : coldThreshold;
-        var foregroundHot = snapshot.ForegroundCpuPercent >= threshold;
-        var inputBurst = snapshot.UserActive && snapshot.CpuTotalPercent >= _config.BurstTotalCpuPercent;
-
-        if (foregroundHot) _foregroundHotSince ??= now;
-        else if (!inputBurst) _foregroundHotSince = null;
-
-        var sustained = _foregroundHotSince is DateTimeOffset since && now - since >= BurstRamp;
-
         if (!allow)
         {
-            _burstUntil = null;
-            _burstLatched = false;
+            _demandUntil = null;
+            _demandHotSince = null;
             return;
         }
 
-        if (_burstLatched || !(sustained || inputBurst)) return;
-        if (_nextBurstAllowed is DateTimeOffset next && now < next) return;
+        var hot = snapshot.ForegroundCpuPercent >= _config.DemandEnterForegroundCpuPercent
+            || (snapshot.UserActive && snapshot.CpuTotalPercent >= _config.DemandEnterTotalCpuPercent);
 
-        _burstUntil = now + _config.BurstDuration;
-        _nextBurstAllowed = _burstUntil + _config.BurstCooldown;
-        _burstLatched = true;
-        _journal.Write($"Ráfaga de rendimiento en batería durante {_config.BurstDuration.TotalSeconds:0} s.");
+        if (!hot)
+        {
+            _demandHotSince = null;
+            return;
+        }
+
+        _demandHotSince ??= now;
+        var active = _demandUntil is DateTimeOffset until && now < until;
+
+        // Entrada: exige demanda sostenida para no reaccionar a un pico de un solo muestreo.
+        // Permanencia: con la demanda activa, la ventana se renueva en cada tick; al caer,
+        // quedan DemandReleaseAfter segundos de margen antes de volver a Eco.
+        if (active || now - _demandHotSince.Value >= _config.DemandEnterAfter)
+            _demandUntil = now + _config.DemandReleaseAfter;
     }
 
     private bool ThermalBreached(in SensorSnapshot snapshot, DateTimeOffset now)
