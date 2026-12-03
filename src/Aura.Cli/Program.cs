@@ -30,6 +30,7 @@ internal static class Program
                 "apply" => await ApplyAsync(flags),
                 "daemon" => await DaemonAsync(flags),
                 "restore" => await RestoreAsync(flags),
+                "top" => await TopAsync(flags),
                 "bench" => await BenchAsync(flags),
                 "install" => await InstallAsync(flags),
                 "uninstall" => await UninstallAsync(flags),
@@ -233,6 +234,82 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Atribucion de carga en vivo: quien consume CPU, IO y RAM durante una ventana, y como se
+    /// comporta la cola de CPU (el indicador que de verdad explica la sensacion de fluidez).
+    /// </summary>
+    private static async Task<int> TopAsync(string[] flags)
+    {
+        var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "20", out var parsed)
+            ? Math.Clamp(parsed, 5, 600)
+            : 20;
+        var asJson = HasFlag(flags, "--json");
+
+        var sensor = new BackgroundLoadSensor();
+        var samples = new List<IReadOnlyList<ProcessLoad>>();
+        var queues = new List<double>();
+
+        // La primera lectura de los contadores formateados suele venir en cero: se descarta.
+        sensor.Read();
+        var startedAt = DateTimeOffset.Now;
+        var deadline = startedAt + TimeSpan.FromSeconds(seconds + 1);
+
+        while (DateTimeOffset.Now < deadline)
+        {
+            await Task.Delay(1000).ConfigureAwait(false);
+            samples.Add(sensor.Read());
+            queues.Add(sensor.ReadProcessorQueueLength());
+        }
+
+        var elapsed = DateTimeOffset.Now - startedAt;
+        var aggregated = LoadAggregator.Aggregate(samples);
+        var cpuTotal = samples.Select(sample => sample.Sum(load => load.CpuPercent)).ToArray();
+        var peak = cpuTotal.Length == 0 ? 0 : cpuTotal.Max();
+        var mean = cpuTotal.Length == 0 ? 0 : cpuTotal.Average();
+        var sortedQueue = queues.OrderBy(value => value).ToArray();
+        var queueP95 = sortedQueue.Length == 0 ? 0 : sortedQueue[(int)Math.Floor(sortedQueue.Length * 0.95)];
+
+        if (asJson)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                seconds = Math.Round(elapsed.TotalSeconds, 1),
+                samples = samples.Count,
+                cpuMeanPercent = Math.Round(mean, 1),
+                cpuPeakPercent = Math.Round(peak, 1),
+                queueP95 = Math.Round(queueP95, 1),
+                processes = aggregated.Take(20).Select(load => new
+                {
+                    name = load.Name,
+                    cpuPercent = Math.Round(load.CpuPercent, 1),
+                    ioMegabytesPerSecond = Math.Round(load.IoBytesPerSec / 1048576.0, 2),
+                    workingSetMegabytes = (long)(load.WorkingSetBytes / 1048576)
+                })
+            }, JsonOptions));
+            return 0;
+        }
+
+        Console.WriteLine($"Aura top · {elapsed.TotalSeconds:0} s · {samples.Count} muestras · {Environment.ProcessorCount} núcleos");
+        Console.WriteLine($"CPU media {mean:0.0} % · pico {peak:0.0} % · cola de CPU p95 {queueP95:0.0} hilos");
+        Console.WriteLine();
+
+        var header = $"{"Proceso",-24}{"CPU %",8}{"IO MB/s",10}{"RAM MB",8}";
+        Console.WriteLine(header);
+
+        foreach (var load in aggregated.Take(12))
+        {
+            var name = load.Name.Length > 23 ? load.Name[..23] : load.Name;
+            Console.WriteLine($"{name,-24}{load.CpuPercent,8:0.0}{load.IoBytesPerSec / 1048576.0,10:0.00}{load.WorkingSetBytes / 1048576.0,8:0}");
+        }
+
+        Console.WriteLine();
+        var verdict = queueP95 >= 4
+            ? "Cola alta: hay hilos esperando turno; aquí es donde se siente el tirón."
+            : "Cola baja: la carga está repartida y no debería notarse.";
+        Console.WriteLine(verdict);
+
+        return 0;
+    }
     private static async Task<int> BenchAsync(string[] flags)
     {
         if (flags.Length == 0) return Usage("bench cpu|disk|battery|compare");
@@ -439,7 +516,7 @@ internal static class Program
     private static int Unknown(string command)
     {
         Console.Error.WriteLine($"Comando desconocido: {command}");
-        return Usage("status|apply|daemon|restore|bench|install|uninstall|config");
+        return Usage("status|top|apply|daemon|restore|bench|install|uninstall|config");
     }
 
     private sealed class NoopEcoQosCoordinator : IEcoQosCoordinator
