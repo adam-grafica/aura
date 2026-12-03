@@ -9,4 +9,5 @@ public sealed record AuraSnapshot(
     uint HibernateIdleDc,
     uint StandbyIdleDc,
     uint VideoIdleDc,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    uint AdaptiveBrightnessDc = uint.MaxValue);

@@ -33,7 +33,8 @@ public sealed class SnapshotService
             _plans.ReadDcValue(original, PowerSettingIds.SubSleep, PowerSettingIds.HibernateIdle),
             _plans.ReadDcValue(original, PowerSettingIds.SubSleep, PowerSettingIds.StandbyIdle),
             _plans.ReadDcValue(original, PowerSettingIds.SubSleep, PowerSettingIds.VideoIdle),
-            _clock.Now);
+            _clock.Now,
+            _plans.ReadDcValue(original, PowerSettingIds.SubVideo, PowerSettingIds.AdaptiveBrightness));
 
         await _store.SaveAsync(snapshot, ct).ConfigureAwait(false);
         _journal.Write($"Snapshot capturado del plan {original}.");
@@ -98,5 +99,7 @@ public sealed class SnapshotService
             _plans.WriteDcValue(snapshot.OriginalScheme, PowerSettingIds.SubSleep, PowerSettingIds.StandbyIdle, snapshot.StandbyIdleDc);
         if (snapshot.VideoIdleDc != uint.MaxValue)
             _plans.WriteDcValue(snapshot.OriginalScheme, PowerSettingIds.SubSleep, PowerSettingIds.VideoIdle, snapshot.VideoIdleDc);
+        if (snapshot.AdaptiveBrightnessDc != uint.MaxValue)
+            _plans.WriteDcValue(snapshot.OriginalScheme, PowerSettingIds.SubVideo, PowerSettingIds.AdaptiveBrightness, snapshot.AdaptiveBrightnessDc);
     }
 }

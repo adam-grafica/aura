@@ -118,6 +118,26 @@ public class SnapshotTests
     }
 
     [Fact]
+    public async Task Capture_ThenRestore_RestoresAdaptiveBrightness()
+    {
+        var plans = new FakePowerPlanService();
+        var actuator = new FakeActuator { Brightness = 100 };
+        var store = new InMemorySnapshotStore();
+        var service = new SnapshotService(plans, actuator, store, new NullJournal(), new FakeClock());
+
+        var key = (PowerSettingIds.BalancedScheme, PowerSettingIds.SubVideo, PowerSettingIds.AdaptiveBrightness);
+        plans.DcValues[key] = 1;
+
+        var snapshot = await service.CaptureAsync(default);
+        Assert.Equal(1u, snapshot.AdaptiveBrightnessDc);
+
+        plans.DcValues[key] = 0;
+        await service.RestoreAsync(default);
+
+        Assert.Equal(1u, plans.DcValues[key]);
+    }
+
+    [Fact]
     public async Task Restore_DoesNotOverwriteManualBrightness()
     {
         var plans = new FakePowerPlanService();

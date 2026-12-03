@@ -126,10 +126,15 @@ internal static class Program
             return 2;
         }
 
-        var (config, journal, _, actuator, sensors, eco) = Build(dryRun);
+        var (config, journal, plans, actuator, sensors, eco) = Build(dryRun);
         var governor = new Governor(config, sensors, actuator, new SystemClock(), journal, eco);
         var snapshots = new JsonSnapshotStore();
         int? savedBrightness = null;
+
+        // El plan de Aura debe estar activo: si algo lo cambia (o el equipo arranca en otro),
+        // el daemon lo recupera al iniciar y lo revalida cada minuto.
+        var auraPlan = (await snapshots.LoadAsync(CancellationToken.None))?.AuraScheme;
+        var nextPlanCheck = DateTimeOffset.MinValue;
         governor.HibernateRequested += () =>
         {
             journal.Write("Batería crítica: solicitando hibernación.");
@@ -149,6 +154,23 @@ internal static class Program
             try
             {
                 await governor.TickAsync(cancellation.Token);
+
+                if (!dryRun && auraPlan is Guid plan && DateTimeOffset.Now >= nextPlanCheck)
+                {
+                    nextPlanCheck = DateTimeOffset.Now.AddMinutes(1);
+                    try
+                    {
+                        if (await plans.ExistsAsync(plan, cancellation.Token) && plans.GetActiveScheme() != plan)
+                        {
+                            await plans.ActivateAsync(plan, cancellation.Token);
+                            journal.Write($"Plan Aura reactivado ({plan}).");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        journal.Write($"No se pudo verificar el plan Aura: {ex.Message}");
+                    }
+                }
 
                 if (!dryRun && governor.LastBrightnessApplied is int brightness && brightness != savedBrightness)
                 {
