@@ -10,7 +10,10 @@ public sealed record BenchReport(
     double? BatteryWatts,
     double? ProjectedHours,
     int? BrightnessPercent = null,
-    double? BatteryEnergyWh = null)
+    double? BatteryEnergyWh = null,
+    double? BatterySlopeWatts = null,
+    double? BatteryWattsStdError = null,
+    double? BatteryRSquared = null)
 {
     public static double? Delta(double? before, double? after)
     {

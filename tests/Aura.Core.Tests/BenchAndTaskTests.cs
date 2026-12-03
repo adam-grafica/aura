@@ -39,6 +39,28 @@ public class BenchAndTaskTests
     }
 
     [Fact]
+    public void FitPower_RecoversKnownSlope()
+    {
+        // 12 W durante 10 min => consume 2 Wh: la recta debe dar -0,2 Wh/min.
+        var points = Enumerable.Range(0, 11)
+            .Select(i => ((double)i, 5.0 - 0.2 * i))
+            .ToArray();
+
+        var fit = BatteryBenchmark.FitPower(points);
+
+        Assert.NotNull(fit);
+        Assert.Equal(12.0, fit!.Watts, 3);
+        Assert.True(fit.RSquared > 0.999);
+        Assert.True(fit.StdError < 0.01);
+    }
+
+    [Fact]
+    public void FitPower_RejectsTooFewPoints()
+    {
+        Assert.Null(BatteryBenchmark.FitPower(new[] { (0.0, 5.0), (1.0, 4.9), (2.0, 4.8) }));
+    }
+
+    [Fact]
     public void CpuBenchmark_ReturnsPositiveThroughput()
     {
         Assert.True(CpuBenchmark.HashThroughputMbps(megabytes: 4, threads: 1) > 0);
