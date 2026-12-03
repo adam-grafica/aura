@@ -36,6 +36,8 @@ internal struct PROCESS_POWER_THROTTLING_STATE
     public uint StateMask;
 }
 
+// Disposición verificada empíricamente contra WMI BatteryStatus en este equipo:
+// offsets 8=FullChargeCapacity, 12=RemainingCapacity, 16=Rate (negativo al descargar), 20=Voltage.
 [StructLayout(LayoutKind.Sequential)]
 internal struct SYSTEM_BATTERY_STATE
 {
@@ -45,14 +47,13 @@ internal struct SYSTEM_BATTERY_STATE
     public byte Discharging;
     public byte BatteryCritical;
     public byte BatteryLow;
-    public byte Reserved1;
-    public byte Reserved2;
-    public byte Reserved3;
-    public uint EstimatedTime;
-    public uint DefaultAlert1;
-    public uint DefaultAlert2;
+    public ushort Reserved;
+    public uint FullChargeCapacity;
     public uint RemainingCapacity;
     public int Rate;
+    public uint Voltage;
+    public uint DefaultAlert1;
+    public uint DefaultAlert2;
 }
 
 internal static class NativeMethods
@@ -122,4 +123,11 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     internal static extern bool SetProcessInformation(IntPtr process, int informationClass, ref PROCESS_POWER_THROTTLING_STATE information, uint informationLength);
+
+    internal const uint EsContinuous = 0x80000000;
+    internal const uint EsSystemRequired = 0x00000001;
+    internal const uint EsDisplayRequired = 0x00000002;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern uint SetThreadExecutionState(uint flags);
 }

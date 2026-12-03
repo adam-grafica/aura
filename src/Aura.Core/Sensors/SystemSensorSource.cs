@@ -12,6 +12,7 @@ public sealed class SystemSensorSource : ISensorSource
 
     private readonly CpuUsageCalculator _cpu = new();
     private readonly BrightnessSensor _brightness = new();
+    private readonly BatteryRateSensor _batteryRate = new();
     private readonly ThermalSensor _thermal = new();
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private readonly int _cores = Math.Max(1, (int)NativeMethods.GetActiveProcessorCount(0));
@@ -43,6 +44,9 @@ public sealed class SystemSensorSource : ISensorSource
         }
 
         ReadBatteryState(ref source, ref batteryPercent, ref dischargeRateMw);
+
+        if (source == PowerSource.Battery && _batteryRate.ReadDischargeRateMw() is int driverRate)
+            dischargeRateMw = driverRate;
 
         var cpuTotal = ReadCpuTotal();
         var foregroundPid = ReadForegroundPid();
@@ -76,7 +80,7 @@ public sealed class SystemSensorSource : ISensorSource
 
             var state = Marshal.PtrToStructure<SYSTEM_BATTERY_STATE>(buffer);
             if (state.AcOnline != 0) source = PowerSource.Ac;
-            if (state.Discharging != 0 && state.Rate != 0) dischargeRateMw = Math.Abs(state.Rate);
+            if (state.Discharging != 0) dischargeRateMw = Math.Abs(state.Rate);
         }
         catch
         {

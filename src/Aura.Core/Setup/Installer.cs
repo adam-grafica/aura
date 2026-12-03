@@ -34,9 +34,23 @@ public sealed class Installer
             return;
         }
 
-        var snapshot = await _snapshots.CaptureAsync(ct).ConfigureAwait(false);
-        var auraPlan = await _plans.EnsureAuraPlanAsync(ct).ConfigureAwait(false);
-        await _snapshots.AttachAuraPlanAsync(snapshot, auraPlan, ct).ConfigureAwait(false);
+        var existing = await _snapshots.LoadAsync(ct).ConfigureAwait(false);
+        Guid auraPlan;
+        AuraSnapshot snapshot;
+
+        if (existing?.AuraScheme is Guid knownPlan && await _plans.ExistsAsync(knownPlan, ct).ConfigureAwait(false))
+        {
+            snapshot = existing;
+            auraPlan = knownPlan;
+            _journal.Write("Snapshot existente reutilizado; no se sobrescribe el estado original.");
+        }
+        else
+        {
+            snapshot = await _snapshots.CaptureAsync(ct).ConfigureAwait(false);
+            auraPlan = await _plans.EnsureAuraPlanAsync(ct).ConfigureAwait(false);
+            await _snapshots.AttachAuraPlanAsync(snapshot, auraPlan, ct).ConfigureAwait(false);
+        }
+
         await _plans.ApplyStaticValuesAsync(auraPlan, _config, ct).ConfigureAwait(false);
         await _plans.ActivateAsync(auraPlan, ct).ConfigureAwait(false);
 

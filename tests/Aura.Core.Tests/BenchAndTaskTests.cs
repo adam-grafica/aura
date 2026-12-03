@@ -31,6 +31,14 @@ public class BenchAndTaskTests
     }
 
     [Fact]
+    public void Battery_WattsFromEnergy()
+    {
+        Assert.Equal(12, BatteryBenchmark.WattsFromEnergy(3, TimeSpan.FromMinutes(15)));
+        Assert.Null(BatteryBenchmark.WattsFromEnergy(0, TimeSpan.FromMinutes(15)));
+        Assert.Null(BatteryBenchmark.WattsFromEnergy(3, TimeSpan.Zero));
+    }
+
+    [Fact]
     public void CpuBenchmark_ReturnsPositiveThroughput()
     {
         Assert.True(CpuBenchmark.HashThroughputMbps(megabytes: 4, threads: 1) > 0);

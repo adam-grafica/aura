@@ -252,14 +252,24 @@ internal static class Program
                 return 5;
             }
 
-            Console.WriteLine($"Midiendo {minutes} min en batería (no suspendas el equipo)…");
-            var watts = await BatteryBenchmark.SampleAverageWattsAsync(
-                sensors, TimeSpan.FromMinutes(minutes), TimeSpan.FromSeconds(10), CancellationToken.None);
-            var hours = BatteryBenchmark.ProjectHours(watts);
+            var load = double.TryParse(ValueOf(flags, "--load") ?? "0", out var parsedLoad) ? Math.Clamp(parsedLoad, 0, 100) : 0;
+            Console.WriteLine($"Midiendo {minutes} min en batería (carga sintética {load:0}% de un núcleo)…");
 
-            var report = new BenchReport(label, DateTimeOffset.Now, null, null, null, null, watts, hours);
+            var measurement = await BatteryBenchmark.MeasureAsync(
+                TimeSpan.FromMinutes(minutes), TimeSpan.FromSeconds(5), load, CancellationToken.None);
+
+            if (measurement is null)
+            {
+                Console.Error.WriteLine("No se pudo leer la capacidad de la batería; medición cancelada.");
+                return 6;
+            }
+
+            var hours = BatteryBenchmark.ProjectHours(measurement.Watts);
+            var report = new BenchReport(label, DateTimeOffset.Now, null, null, null, null, measurement.Watts, hours, start.BrightnessPercent);
             var path = await store.SaveAsync(report, CancellationToken.None);
-            Console.WriteLine($"Consumo medio: {watts:0.00} W · proyección: {hours:0.0} h");
+            Console.WriteLine($"Brillo durante la prueba: {(start.BrightnessPercent >= 0 ? start.BrightnessPercent + "%" : "desconocido")}");
+            Console.WriteLine($"Energía: {measurement.EnergyWh:0.000} Wh en {measurement.Duration.TotalMinutes:0.0} min ({measurement.Samples} muestras)");
+            Console.WriteLine($"Consumo medio: {measurement.Watts:0.00} W · proyección: {hours:0.0} h");
             Console.WriteLine($"Informe: {path}");
             return 0;
         }

@@ -1,4 +1,9 @@
+using Aura.Core.Interop;
+using Aura.Core.Sensors;
+
 namespace Aura.Core.Bench;
+
+public sealed record BatteryMeasurement(double Watts, double EnergyWh, TimeSpan Duration, int Samples);
 
 public static class BatteryBenchmark
 {
@@ -16,23 +21,63 @@ public static class BatteryBenchmark
         return capacityWh / watts.Value;
     }
 
-    public static async Task<double?> SampleAverageWattsAsync(
-        ISensorSource sensors,
+    public static double? WattsFromEnergy(double energyWh, TimeSpan duration)
+    {
+        if (energyWh <= 0 || duration <= TimeSpan.Zero) return null;
+        return energyWh / duration.TotalHours;
+    }
+
+    /// <summary>
+    /// Mide energía real integrando la capacidad restante del paquete (mWh) durante la ventana.
+    /// Mantiene el sistema despierto y puede añadir una carga sintética fija.
+    /// </summary>
+    public static async Task<BatteryMeasurement?> MeasureAsync(
         TimeSpan duration,
         TimeSpan interval,
+        double loadPercentOfOneCore,
         CancellationToken ct)
     {
-        var samples = new List<int>();
-        var deadline = DateTimeOffset.Now + duration;
+        var capacity = new BatteryCapacitySensor();
+        var start = capacity.ReadRemainingCapacityMwh();
+        if (start is null) return null;
 
-        while (DateTimeOffset.Now < deadline)
+        var startedAt = DateTimeOffset.Now;
+        var samples = 1;
+        var minimum = start.Value;
+        var maximum = start.Value;
+
+        NativeMethods.SetThreadExecutionState(
+            NativeMethods.EsContinuous | NativeMethods.EsSystemRequired | NativeMethods.EsDisplayRequired);
+
+        using var load = new FixedCpuLoad(loadPercentOfOneCore);
+
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var snapshot = sensors.Read();
-            if (snapshot.DischargeRateMw is int rate) samples.Add(rate);
-            await Task.Delay(interval, ct).ConfigureAwait(false);
+            var deadline = startedAt + duration;
+            while (DateTimeOffset.Now < deadline)
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Delay(interval, ct).ConfigureAwait(false);
+
+                if (capacity.ReadRemainingCapacityMwh() is not int sample) continue;
+                samples++;
+                minimum = Math.Min(minimum, sample);
+                maximum = Math.Max(maximum, sample);
+            }
+        }
+        finally
+        {
+            NativeMethods.SetThreadExecutionState(NativeMethods.EsContinuous);
         }
 
-        return AverageWatts(samples);
+        var elapsed = DateTimeOffset.Now - startedAt;
+        var end = capacity.ReadRemainingCapacityMwh();
+        if (end is null) return null;
+
+        var energyWh = (start.Value - end.Value) / 1000.0;
+        var watts = WattsFromEnergy(energyWh, elapsed);
+        if (watts is null) return null;
+
+        return new BatteryMeasurement(watts.Value, energyWh, elapsed, samples);
     }
 }
