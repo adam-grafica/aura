@@ -1,0 +1,98 @@
+using Aura.Core;
+using Aura.Core.Actuators;
+
+namespace Aura.Core.Tests.Fakes;
+
+public sealed class FakeClock : IClock
+{
+    public DateTimeOffset Now { get; set; } = new(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
+    public void Advance(TimeSpan delta) => Now += delta;
+}
+
+public sealed class FakeSensor : ISensorSource
+{
+    public SensorSnapshot Snapshot { get; set; }
+    public SensorSnapshot Read() => Snapshot;
+
+    public static SensorSnapshot Make(
+        bool ac = true,
+        int brightness = 90,
+        double foregroundCpu = 0,
+        double totalCpu = 5,
+        double? temperature = null,
+        int battery = 80,
+        TimeSpan? idle = null,
+        bool active = true,
+        int foregroundPid = 100)
+        => new(
+            ac ? PowerSource.Ac : PowerSource.Battery,
+            battery,
+            null,
+            totalCpu,
+            foregroundCpu,
+            foregroundPid,
+            active,
+            idle ?? TimeSpan.Zero,
+            brightness,
+            temperature);
+}
+
+public sealed class FakeActuator : IActuator
+{
+    public List<string> Calls { get; } = new();
+    public List<int> BrightnessCalls { get; } = new();
+    public int Brightness { get; set; } = 50;
+    public Guid ActualOverlay { get; private set; } = OverlayGuids.Eco;
+
+    public Task SetOverlayAsync(PowerProfile profile, CancellationToken ct) => SetOverlayGuidAsync(OverlayGuids.For(profile), ct);
+
+    public Task SetOverlayGuidAsync(Guid overlayGuid, CancellationToken ct)
+    {
+        Calls.Add($"overlay:{overlayGuid}");
+        ActualOverlay = overlayGuid;
+        return Task.CompletedTask;
+    }
+
+    public Task SetBrightnessAsync(int percent, CancellationToken ct)
+    {
+        Calls.Add($"brightness:{percent}");
+        BrightnessCalls.Add(percent);
+        Brightness = percent;
+        return Task.CompletedTask;
+    }
+
+    public Task<int?> GetBrightnessAsync(CancellationToken ct) => Task.FromResult<int?>(Brightness);
+
+    public Task SetEcoQosAsync(int pid, bool enabled, CancellationToken ct)
+    {
+        Calls.Add($"ecoqos:{pid}:{(enabled ? "on" : "off")}");
+        return Task.CompletedTask;
+    }
+
+    public Task<PowerProfile?> GetActualOverlayAsync(CancellationToken ct) => Task.FromResult(OverlayGuids.From(ActualOverlay));
+
+    public Task<Guid?> GetActualOverlayGuidAsync(CancellationToken ct) => Task.FromResult<Guid?>(ActualOverlay);
+
+    public void SetActualOverlay(Guid overlay) => ActualOverlay = overlay;
+}
+
+public sealed class FakeEcoCoordinator : IEcoQosCoordinator
+{
+    public int SyncCalls { get; private set; }
+    public int ReleaseCalls { get; private set; }
+    public bool? LastEnable { get; private set; }
+
+    public Task SyncAsync(bool enable, int foregroundPid, CancellationToken ct)
+    {
+        SyncCalls++;
+        LastEnable = enable;
+        return Task.CompletedTask;
+    }
+
+    public Task ReleaseAllAsync(CancellationToken ct)
+    {
+        ReleaseCalls++;
+        LastEnable = false;
+        return Task.CompletedTask;
+    }
+}

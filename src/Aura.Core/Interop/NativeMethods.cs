@@ -1,0 +1,125 @@
+using System.Runtime.InteropServices;
+
+namespace Aura.Core.Interop;
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct SYSTEM_POWER_STATUS
+{
+    public byte ACLineStatus;
+    public byte BatteryFlag;
+    public byte BatteryLifePercent;
+    public byte SystemStatusFlag;
+    public uint BatteryLifeTime;
+    public uint BatteryFullLifeTime;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct FILETIME
+{
+    public uint Low;
+    public uint High;
+    public ulong ToUInt64() => ((ulong)High << 32) | Low;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct LASTINPUTINFO
+{
+    public uint cbSize;
+    public uint dwTime;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct PROCESS_POWER_THROTTLING_STATE
+{
+    public uint Version;
+    public uint ControlMask;
+    public uint StateMask;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct SYSTEM_BATTERY_STATE
+{
+    public byte AcOnline;
+    public byte BatteryPresent;
+    public byte Charging;
+    public byte Discharging;
+    public byte BatteryCritical;
+    public byte BatteryLow;
+    public byte Reserved1;
+    public byte Reserved2;
+    public byte Reserved3;
+    public uint EstimatedTime;
+    public uint DefaultAlert1;
+    public uint DefaultAlert2;
+    public uint RemainingCapacity;
+    public int Rate;
+}
+
+internal static class NativeMethods
+{
+    internal const int SystemBatteryState = 5;
+
+    internal const uint ProcessSetInformation = 0x0200;
+    internal const int ProcessPowerThrottling = 4;
+    internal const uint PowerThrottlingExecutionSpeed = 0x1;
+
+    internal const byte AcLineOnline = 1;
+    internal const byte BatteryPercentUnknown = 255;
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerSetActiveOverlayScheme(ref Guid overlayGuid);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerGetActualOverlayScheme(out Guid overlayGuid);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerGetEffectiveOverlayScheme(out Guid overlayGuid);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerGetActiveScheme(IntPtr userRootPowerKey, out IntPtr activePolicyGuid);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerReadACValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, out uint valueIndex);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerReadDCValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, out uint valueIndex);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerWriteACValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, uint valueIndex);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint PowerWriteDCValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid settingGuid, uint valueIndex);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    internal static extern uint CallNtPowerInformation(int informationLevel, IntPtr inputBuffer, uint inputBufferSize, IntPtr outputBuffer, uint outputBufferSize);
+
+    [DllImport("kernel32.dll")]
+    internal static extern IntPtr LocalFree(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool GetSystemTimes(out FILETIME idleTime, out FILETIME kernelTime, out FILETIME userTime);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
+    [DllImport("kernel32.dll")]
+    internal static extern uint GetActiveProcessorCount(ushort groupNumber);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool SetProcessInformation(IntPtr process, int informationClass, ref PROCESS_POWER_THROTTLING_STATE information, uint informationLength);
+}
