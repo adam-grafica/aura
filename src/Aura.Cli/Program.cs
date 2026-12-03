@@ -135,6 +135,10 @@ internal static class Program
         var (config, journal, plans, actuator, sensors, eco) = Build(dryRun);
         var governor = new Governor(config, sensors, actuator, new SystemClock(), journal, eco);
         var snapshots = new JsonSnapshotStore();
+        var standby = new StandbyLedger();
+        var capacity = new BatteryCapacitySensor();
+        var nextStandbyMark = DateTimeOffset.MinValue;
+        PowerSource? lastStandbySource = null;
         int? savedBrightness = null;
 
         // El plan de Aura debe estar activo: si algo lo cambia (o el equipo arranca en otro),
@@ -155,10 +159,36 @@ internal static class Program
         };
 
         journal.Write($"Aura daemon iniciado ({(dryRun ? "dry-run" : "real")}).");
+
+        // Contabilidad de suspensión: si el marcador previo es antiguo, el equipo estuvo dormido.
+        if (!dryRun && await standby.LoadAsync(CancellationToken.None) is StandbyRecord previous)
+        {
+            var resumedAt = DateTimeOffset.Now;
+            var resumed = sensors.Read();
+            var drain = StandbyLedger.ComputeDrain(
+                previous,
+                new StandbyRecord(resumedAt, resumed.Source, resumed.BatteryPercent, capacity.ReadRemainingCapacityMwh() ?? 0));
+
+            if (drain is not null)
+            {
+                journal.Write(
+                    $"Reanudado tras {drain.Asleep.TotalMinutes:0} min: {drain.Percent}% de batería ({drain.PercentPerHour:0.0} %/h en espera).");
+            }
+        }
+
+        var lastTickAt = DateTimeOffset.Now;
+
         while (!cancellation.IsCancellationRequested)
         {
             try
             {
+                var tickAt = DateTimeOffset.Now;
+                if (!dryRun && tickAt - lastTickAt > TimeSpan.FromMinutes(2))
+                {
+                    await ReportStandbyAsync(standby, capacity, sensors, journal, cancellation.Token);
+                }
+                lastTickAt = tickAt;
+
                 await governor.TickAsync(cancellation.Token);
 
                 if (!dryRun && auraPlan is Guid plan && DateTimeOffset.Now >= nextPlanCheck)
@@ -175,6 +205,30 @@ internal static class Program
                     catch (Exception ex)
                     {
                         journal.Write($"No se pudo verificar el plan Aura: {ex.Message}");
+                    }
+                }
+
+                if (!dryRun && DateTimeOffset.Now >= nextStandbyMark)
+                {
+                    nextStandbyMark = DateTimeOffset.Now.AddMinutes(2);
+                    try
+                    {
+                        var mark = sensors.Read();
+                        var sourceChanged = lastStandbySource != mark.Source;
+                        lastStandbySource = mark.Source;
+
+                        // Solo interesa el marcador en batería: es el que sobrevive al cierre de tapa.
+                        if (mark.Source == PowerSource.Battery || sourceChanged)
+                        {
+                            await standby.SaveAsync(
+                                new StandbyRecord(DateTimeOffset.Now, mark.Source, mark.BatteryPercent,
+                                    capacity.ReadRemainingCapacityMwh() ?? 0),
+                                cancellation.Token);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        journal.Write($"No se pudo guardar el marcador de espera: {ex.Message}");
                     }
                 }
 
@@ -506,6 +560,29 @@ internal static class Program
     }
 
     private static string FormatDelta(double? delta) => delta is null ? "sin datos" : $"{delta:+0.0;-0.0;0.0} %";
+
+    private static async Task ReportStandbyAsync(
+        StandbyLedger ledger,
+        BatteryCapacitySensor capacity,
+        ISensorSource sensors,
+        IJournal journal,
+        CancellationToken ct)
+    {
+        var previous = await ledger.LoadAsync(ct);
+        if (previous is null) return;
+
+        var now = DateTimeOffset.Now;
+        var current = sensors.Read();
+        var drain = StandbyLedger.ComputeDrain(
+            previous,
+            new StandbyRecord(now, current.Source, current.BatteryPercent, capacity.ReadRemainingCapacityMwh() ?? 0));
+
+        if (drain is not null)
+        {
+            journal.Write(
+                $"Reanudado tras {drain.Asleep.TotalMinutes:0} min: {drain.Percent}% de batería ({drain.PercentPerHour:0.0} %/h en espera).");
+        }
+    }
 
     private static int Usage(string message)
     {
