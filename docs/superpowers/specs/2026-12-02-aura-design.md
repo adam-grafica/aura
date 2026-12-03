@@ -168,7 +168,7 @@ Se crea un plan propio **“Aura Dynamic”** duplicando el plan Equilibrado (`p
 | Wi-Fi power save | Máximo rendimiento | Máximo ahorro | Latencia vs autonomía |
 | Apagar pantalla | 10 min | 3 min | Ahorro real |
 | Brillo | 90 % (configurable) | 55 % (configurable) | Mayor consumidor individual |
-| Brillo adaptativo | Off | On | Ajuste por luz ambiente |
+| Brillo adaptativo | Off | Off | **Medido:** con On, Windows compensa el nivel fijado y el ahorro del panel cae de ~2,7 W a ~0,5 W. Se desactiva en el plan Aura (v0.1) |
 | Suspender | 30 min | 15 min | Evitar consumo idle |
 | Hibernar tras | 0 (off) | 1200 s (20 min) | Cortar drenaje en mochila (Modern Standby) |
 | Wake timers | Solo importantes | Deshabilitados | Evitar despertares |
@@ -201,7 +201,7 @@ Cada 1 s: uso total de CPU (`GetSystemTimes`), CPU del proceso en primer plano, 
 
 **DC:**
 - Estado base Eco: overlay Better Battery-life, EPP 70, EcoQoS al fondo.
-- **Ráfaga:** si la app en primer plano usa > 20 % de CPU durante 2 s, **o** hay input en los últimos 2 s y la CPU total supera 50 %, cambiar a Balanced/Max Performance durante 10 s. No se promete detección de latencia subjetiva en v0.
+- **Ráfaga:** si la app en primer plano usa > 20 % de CPU durante 2 s, **o** hay input en los últimos 2 s y la CPU total supera 50 %, cambiar a Balanced/Max Performance durante 10 s. **Enfriamiento mínimo de 2 min entre ráfagas** (medido en v0: con 5 s se dispararon 17 ráfagas en 8 min, ~67 % del tiempo en Performance, y el ahorro desapareció). Histéresis de 10 puntos para no re-disparar con oscilaciones alrededor del umbral.
 - **Histéresis:** liberar la ráfaga tras 10 s con foreground < 10 %; duración mínima 10 s; no cambiar más de una vez cada 5 s.
 - **Presupuesto:** si batería < 40 %, la ráfaga no puede ser continua: 10 s activa / 10 s en Eco bajo carga sostenida. Si < 25 %, solo ráfagas de 5 s. Si < 15 %, Eco forzado y aviso.
 - **Inactividad > 120 s:** brillo al 30 %, EcoQoS al fondo, notificar solo una vez.
@@ -214,7 +214,7 @@ En v0, si el sensor no está disponible, se usa `% Processor Performance` y la f
 
 ### 9.5 Reconciliación, propiedad y brillo
 
-- Mientras **Auto** está activo, Aura es dueño de los ajustes que gestiona. Se reconcilian al cambiar AC/DC, al reanudar, al logon y cada 60 s; si hay desvío, se reaplica a los 30 s y se registra. **Pause** desactiva toda gestión y no reaplica.
+- Mientras **Auto** está activo, Aura es dueño de los ajustes que gestiona. Se reconcilian al cambiar AC/DC, al reanudar, al logon y cada 60 s; si hay desvío, se reaplica a los 30 s y se registra. **Pause** desactiva toda gestión y no reaplica. El **plan activo** también se reconcilia cada 60 s (v0.1: antes solo se activaba al instalar y quedaba en Equilibrado tras reiniciar).
 - Si el usuario cambia el brillo con las teclas Fn, Aura lo detecta (valor actual ≠ último aplicado) y cede el control durante 30 min o hasta el próximo cambio AC/DC. El atenuado por inactividad también cede ante un cambio manual.
 - El panel muestra “control manual” cuando el usuario toma el brillo, para que no parezca que el agente está roto.
 - Nunca se reaplica un ajuste que el usuario acaba de cambiar en Windows Settings sin registrarlo; el log explica el conflicto.
@@ -287,7 +287,7 @@ En v0, si el sensor no está disponible, se usa `% Processor Performance` y la f
 - **CPU:** 30 s multi-hilo (SHA-256) + 30 s mono-hilo; MB/s.
 - **Disco:** 512 MB escritura/lectura secuencial en `%TEMP%` (se omite si hay < 5 GB libres); MB/s.
 - **Térmica:** 5 min de carga; frecuencia efectiva y throttling.
-- **Batería sintética:** 15 min desenchufado con carga mixta fija y brillo fijo; Wh medidos y horas proyectadas.
+- **Batería sintética:** bloques alternos stock/Aura con carga fija; potencia por **regresión de la capacidad restante en el tiempo** (vatios ± error estándar y R²), no por resta de extremos. El sensor de tasa de `CallNtPowerInformation` demostró ser no fiable (5.096 mW fijos frente a ~11.000 reales).
 - **Batería real:** `aura bench battery --minutes 60` mientras el usuario trabaja; compara baseline vs tuned.
 
 ### 15.2 Criterios
