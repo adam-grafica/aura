@@ -121,15 +121,24 @@ public sealed class Governor
 
     private void updateBurst(in SensorSnapshot snapshot, DateTimeOffset now, bool allow)
     {
-        var foregroundHot = snapshot.ForegroundCpuPercent >= _config.BurstForegroundCpuPercent;
+        var burstRunning = _burstUntil is DateTimeOffset until && now < until;
+
+        // El pestillo solo evita solapar rafagas; al terminar, el enfriamiento manda el ritmo.
+        if (!burstRunning) _burstLatched = false;
+
+        var hotThreshold = _config.BurstForegroundCpuPercent;
+        var coldThreshold = Math.Max(0, hotThreshold - 10);
+
+        // Histeresis: para empezar a contar hace falta el umbral alto; para dejar de contar,
+        // basta bajar 10 puntos. Evita reiniciar la rampa con oscilaciones de un tick.
+        var threshold = _foregroundHotSince is null ? hotThreshold : coldThreshold;
+        var foregroundHot = snapshot.ForegroundCpuPercent >= threshold;
         var inputBurst = snapshot.UserActive && snapshot.CpuTotalPercent >= _config.BurstTotalCpuPercent;
 
-        if (!foregroundHot) _foregroundHotSince = null;
-        else _foregroundHotSince ??= now;
+        if (foregroundHot) _foregroundHotSince ??= now;
+        else if (!inputBurst) _foregroundHotSince = null;
 
         var sustained = _foregroundHotSince is DateTimeOffset since && now - since >= BurstRamp;
-
-        if (!foregroundHot && !inputBurst) _burstLatched = false;
 
         if (!allow)
         {

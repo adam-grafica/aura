@@ -55,12 +55,34 @@ public sealed class Installer
         await _plans.ActivateAsync(auraPlan, ct).ConfigureAwait(false);
 
         Directory.CreateDirectory(TargetDirectory);
+
         if (!string.Equals(Path.GetFullPath(sourceExecutable), Path.GetFullPath(TargetExecutable), StringComparison.OrdinalIgnoreCase))
-            File.Copy(sourceExecutable, TargetExecutable, overwrite: true);
+        {
+            // Al reinstalar, el daemon anterior mantiene bloqueado Aura.exe: se detiene y se
+            // espera a que libere el archivo antes de copiar el binario nuevo.
+            await _tasks.EndAsync(ct).ConfigureAwait(false);
+            await CopyWithRetryAsync(sourceExecutable, TargetExecutable, ct).ConfigureAwait(false);
+        }
 
         await _tasks.CreateAsync(TargetExecutable, ct).ConfigureAwait(false);
         await _tasks.RunAsync(ct).ConfigureAwait(false);
         _journal.Write($"Aura instalado en {TargetDirectory} con el plan {auraPlan}.");
+    }
+
+    private static async Task CopyWithRetryAsync(string source, string target, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Copy(source, target, overwrite: true);
+                return;
+            }
+            catch (IOException) when (attempt < 20)
+            {
+                await Task.Delay(250, ct).ConfigureAwait(false);
+            }
+        }
     }
 
     public async Task UninstallAsync(bool dryRun, CancellationToken ct)

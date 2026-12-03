@@ -78,6 +78,54 @@ public class GovernorTests
     }
 
     [Fact]
+    public async Task Burst_RespectsCooldown_WhenForegroundStaysHot()
+    {
+        var (gov, clock, sensor, _, _) = Build(ac: false);
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 60, totalCpu: 60);
+
+        await gov.TickAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+
+        // Pasada la rafaga, el foreground sigue caliente: no debe re-disparar durante el enfriamiento.
+        clock.Advance(TimeSpan.FromSeconds(15));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+
+        // Cumplido el enfriamiento (2 min desde el fin de la rafaga), vuelve a permitir una rafaga.
+        clock.Advance(TimeSpan.FromSeconds(90));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+    }
+
+    [Fact]
+    public async Task Burst_HysteresisAvoidsFlappingAtThreshold()
+    {
+        var (gov, clock, sensor, _, _) = Build(ac: false);
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 25, totalCpu: 30);
+
+        await gov.TickAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+
+        // Baja a 15% (por debajo del disparo, por encima del umbral de suelte): no debe re-disparar.
+        clock.Advance(TimeSpan.FromSeconds(12));
+        sensor.Snapshot = FakeSensor.Make(ac: false, foregroundCpu: 15, totalCpu: 20);
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Eco, gov.CurrentProfile);
+    }
+
+    [Fact]
     public async Task BatteryBelow25_ForcesEco()
     {
         var (gov, clock, sensor, _, _) = Build(ac: false);

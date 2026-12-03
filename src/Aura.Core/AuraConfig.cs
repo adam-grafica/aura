@@ -7,7 +7,7 @@ public sealed record AuraConfig
     public int IdleDimBrightness { get; init; } = 30;
     public TimeSpan IdleDimAfter { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan BurstDuration { get; init; } = TimeSpan.FromSeconds(10);
-    public TimeSpan BurstCooldown { get; init; } = TimeSpan.FromSeconds(5);
+    public TimeSpan BurstCooldown { get; init; } = TimeSpan.FromMinutes(2);
     public int BurstForegroundCpuPercent { get; init; } = 20;
     public int BurstTotalCpuPercent { get; init; } = 50;
     public int BatteryEcoPercent { get; init; } = 25;

@@ -265,7 +265,7 @@ internal static class Program
             }
 
             var hours = BatteryBenchmark.ProjectHours(measurement.Watts);
-            var report = new BenchReport(label, DateTimeOffset.Now, null, null, null, null, measurement.Watts, hours, start.BrightnessPercent);
+            var report = new BenchReport(label, DateTimeOffset.Now, null, null, null, null, measurement.Watts, hours, start.BrightnessPercent, measurement.EnergyWh);
             var path = await store.SaveAsync(report, CancellationToken.None);
             Console.WriteLine($"Brillo durante la prueba: {(start.BrightnessPercent >= 0 ? start.BrightnessPercent + "%" : "desconocido")}");
             Console.WriteLine($"Energía: {measurement.EnergyWh:0.000} Wh en {measurement.Duration.TotalMinutes:0.0} min ({measurement.Samples} muestras)");
