@@ -23,7 +23,8 @@ public sealed class FakeSensor : ISensorSource
         int battery = 80,
         TimeSpan? idle = null,
         bool active = true,
-        int foregroundPid = 100)
+        int foregroundPid = 100,
+        uint throttleReasons = 0)
         => new(
             ac ? PowerSource.Ac : PowerSource.Battery,
             battery,
@@ -34,7 +35,8 @@ public sealed class FakeSensor : ISensorSource
             active,
             idle ?? TimeSpan.Zero,
             brightness,
-            temperature);
+            temperature,
+            throttleReasons);
 }
 
 public sealed class FakeActuator : IActuator

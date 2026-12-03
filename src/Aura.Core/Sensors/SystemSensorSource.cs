@@ -14,6 +14,7 @@ public sealed class SystemSensorSource : ISensorSource
     private readonly BrightnessSensor _brightness = new();
     private readonly BatteryRateSensor _batteryRate = new();
     private readonly ThermalSensor _thermal = new();
+    private readonly ThrottleSensor _throttle = new();
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private readonly int _cores = Math.Max(1, (int)NativeMethods.GetActiveProcessorCount(0));
 
@@ -54,6 +55,7 @@ public sealed class SystemSensorSource : ISensorSource
         var idleTime = ReadIdleTime();
         var brightness = ReadBrightness(now) ?? -1;
         var temperature = ReadTemperature(now);
+        var throttleReasons = _throttle.ReadThrottleReasons() ?? 0;
 
         return new SensorSnapshot(
             source,
@@ -65,7 +67,8 @@ public sealed class SystemSensorSource : ISensorSource
             idleTime < TimeSpan.FromSeconds(2),
             idleTime,
             brightness,
-            temperature);
+            temperature,
+            throttleReasons);
     }
 
     private static void ReadBatteryState(ref PowerSource source, ref int batteryPercent, ref int? dischargeRateMw)

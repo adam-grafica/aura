@@ -56,8 +56,16 @@ internal struct SYSTEM_BATTERY_STATE
     public uint DefaultAlert2;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct PDH_FMT_COUNTERVALUE_DOUBLE
+{
+    public uint CStatus;
+    public double DoubleValue;
+}
+
 internal static class NativeMethods
 {
+    internal const uint PdhFmtDouble = 0x00000200;
     internal const int SystemBatteryState = 5;
 
     internal const uint ProcessSetInformation = 0x0200;
@@ -123,6 +131,24 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     internal static extern bool SetProcessInformation(IntPtr process, int informationClass, ref PROCESS_POWER_THROTTLING_STATE information, uint informationLength);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode, EntryPoint = "PdhOpenQueryW")]
+    internal static extern uint PdhOpenQuery(string? dataSource, UIntPtr userData, out IntPtr query);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode, EntryPoint = "PdhAddEnglishCounterW")]
+    internal static extern uint PdhAddEnglishCounter(IntPtr query, string fullCounterPath, UIntPtr userData, out IntPtr counter);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode, EntryPoint = "PdhExpandWildCardPathW")]
+    internal static extern uint PdhExpandWildCardPath(string? dataSource, string wildCardPath, IntPtr buffer, ref uint bufferLength, uint flags);
+
+    [DllImport("pdh.dll")]
+    internal static extern uint PdhCollectQueryData(IntPtr query);
+
+    [DllImport("pdh.dll")]
+    internal static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, IntPtr type, out PDH_FMT_COUNTERVALUE_DOUBLE value);
+
+    [DllImport("pdh.dll")]
+    internal static extern uint PdhCloseQuery(IntPtr query);
 
     internal const uint EsContinuous = 0x80000000;
     internal const uint EsSystemRequired = 0x00000001;

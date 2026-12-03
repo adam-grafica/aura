@@ -52,6 +52,8 @@ internal static class Program
     private static int Status(string[] flags)
     {
         var sensors = new SystemSensorSource();
+        sensors.Read();                       // primera muestra: fija la base de los contadores
+        Thread.Sleep(300);
         var snapshot = sensors.Read();
 
         Guid activePlan = Guid.Empty;
@@ -80,6 +82,8 @@ internal static class Program
                 idleSeconds = Math.Round(snapshot.IdleTime.TotalSeconds, 1),
                 brightnessPercent = snapshot.BrightnessPercent,
                 temperatureC = snapshot.TemperatureC is double t ? Math.Round(t, 1) : (double?)null,
+                throttleReasons = snapshot.ThrottleReasons,
+                thermalThrottling = snapshot.ThermalThrottling,
                 activePlan = activePlan.ToString(),
                 overlay = overlay?.ToString(),
                 elevated = IsElevated()
@@ -95,6 +99,7 @@ internal static class Program
         Console.WriteLine($"  Inactividad:  {snapshot.IdleTime.TotalSeconds:0.0} s");
         Console.WriteLine($"  Brillo:       {(snapshot.BrightnessPercent >= 0 ? snapshot.BrightnessPercent + "%" : "—")}");
         Console.WriteLine($"  Temperatura:  {(snapshot.TemperatureC is double temp ? $"{temp:0.0} °C" : "no disponible")}");
+        Console.WriteLine($"  Throttling:   {snapshot.ThrottleReasons} (térmico: {(snapshot.ThermalThrottling ? "sí" : "no")})");
         Console.WriteLine($"  Plan activo:  {activePlan}");
         Console.WriteLine($"  Overlay:      {overlay?.ToString() ?? "desconocido"}");
         Console.WriteLine($"  Elevado:      {(IsElevated() ? "sí" : "no")}");

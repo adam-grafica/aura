@@ -153,14 +153,16 @@ public sealed class Governor
 
     private bool ThermalBreached(in SensorSnapshot snapshot, DateTimeOffset now)
     {
-        if (snapshot.TemperatureC is not double temperature) return _thermalLatched;
+        // Dos fuentes: el motivo de limitacion que publica ACPI (fiable en este equipo) y la
+        // temperatura, que solo existe si el firmware expone la zona termica.
+        var overTemperature = snapshot.TemperatureC is double celsius && celsius >= _config.ThermalThrottleC;
 
-        if (temperature >= _config.ThermalThrottleC)
+        if (snapshot.ThermalThrottling || overTemperature)
         {
             _thermalHighSince ??= now;
             if (now - _thermalHighSince >= ThermalRamp) _thermalLatched = true;
         }
-        else if (temperature <= _config.ThermalRecoverC)
+        else if (snapshot.TemperatureC is not double reading || reading <= _config.ThermalRecoverC)
         {
             _thermalHighSince = null;
             _thermalLatched = false;

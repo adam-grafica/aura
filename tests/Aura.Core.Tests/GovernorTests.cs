@@ -178,6 +178,54 @@ public class GovernorTests
     }
 
     [Fact]
+    public async Task ThermalThrottling_DowngradesToBalanced()
+    {
+        var (gov, clock, sensor, _, _) = Build(ac: true);
+        sensor.Snapshot = FakeSensor.Make(ac: true, throttleReasons: 0x01);
+
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await gov.TickAsync(default);
+
+        Assert.Equal(PowerProfile.Balanced, gov.CurrentProfile);
+    }
+
+    [Fact]
+    public async Task PowerLimitThrottling_IsNotTreatedAsThermal()
+    {
+        var (gov, clock, sensor, _, _) = Build(ac: true);
+
+        // 0x02 = limite de potencia: parte normal del presupuesto turbo, no una averia termica.
+        sensor.Snapshot = FakeSensor.Make(ac: true, throttleReasons: 0x02);
+
+        await gov.TickAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(6));
+        await gov.TickAsync(default);
+
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+    }
+
+    [Fact]
+    public async Task ThermalThrottleCleared_RestoresPerformance()
+    {
+        var (gov, clock, sensor, _, _) = Build(ac: true);
+        sensor.Snapshot = FakeSensor.Make(ac: true, throttleReasons: 0x01);
+
+        await gov.TickAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await gov.TickAsync(default);
+        Assert.Equal(PowerProfile.Balanced, gov.CurrentProfile);
+
+        sensor.Snapshot = FakeSensor.Make(ac: true, throttleReasons: 0);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await gov.TickAsync(default);
+
+        Assert.Equal(PowerProfile.Performance, gov.CurrentProfile);
+    }
+
+    [Fact]
     public async Task Pause_NeverCallsActuator()
     {
         var (gov, _, _, actuator, eco) = Build(ac: true);

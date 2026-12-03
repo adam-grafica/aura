@@ -14,4 +14,12 @@ public readonly record struct SensorSnapshot(
     bool UserActive,
     TimeSpan IdleTime,
     int BrightnessPercent,
-    double? TemperatureC);
+    double? TemperatureC,
+    uint ThrottleReasons = 0)
+{
+    // ACPI: 0x1 = limite termico, 0x8 = PROCHOT del procesador. Los limites de potencia y
+    // corriente (0x2, 0x4) son parte del presupuesto turbo normal y no se tratan como averia.
+    public const uint ThermalMask = 0x09;
+
+    public bool ThermalThrottling => (ThrottleReasons & ThermalMask) != 0;
+}
