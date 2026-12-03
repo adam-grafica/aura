@@ -49,6 +49,57 @@ public sealed class StandbyLedgerTests
     }
 
     [Fact]
+    public async Task AppendDrain_KeepsHistoryAndReturnsTheNewest()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"aura-standby-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var ledger = new StandbyLedger(Path.Combine(directory, "standby.json"));
+
+            Assert.Null(await ledger.LoadLastDrainAsync(default));
+
+            await ledger.AppendDrainAsync(new StandbyDrain(TimeSpan.FromMinutes(28), 4, 8.57), default);
+            await ledger.AppendDrainAsync(new StandbyDrain(TimeSpan.FromMinutes(45), 3, 4.0), default);
+
+            var last = await ledger.LoadLastDrainAsync(default);
+
+            Assert.NotNull(last);
+            Assert.Equal(45, last!.Asleep.TotalMinutes, 3);
+            Assert.Equal(3, last.Percent);
+            Assert.Equal(4.0, last.PercentPerHour, 3);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadLastDrain_SkipsCorruptLines()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"aura-standby-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var history = Path.Combine(directory, "standby-history.jsonl");
+            await File.WriteAllTextAsync(
+                history,
+                "{\"At\":\"2026-12-03T20:00:00+00:00\",\"Asleep\":\"00:30:00\",\"Percent\":5,\"PercentPerHour\":10}" + Environment.NewLine +
+                "{ linea partida" + Environment.NewLine);
+
+            var last = await new StandbyLedger(Path.Combine(directory, "standby.json")).LoadLastDrainAsync(default);
+
+            Assert.NotNull(last);
+            Assert.Equal(5, last!.Percent);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SaveAndLoad_RoundTrips()
     {
         var path = Path.Combine(Path.GetTempPath(), $"aura-standby-{Guid.NewGuid():N}.json");

@@ -7,6 +7,8 @@ public sealed record StandbyRecord(DateTimeOffset At, PowerSource Source, int Ba
 
 public sealed record StandbyDrain(TimeSpan Asleep, int Percent, double PercentPerHour);
 
+public sealed record StandbyDrainRecord(DateTimeOffset At, TimeSpan Asleep, int Percent, double PercentPerHour);
+
 /// <summary>
 /// Guarda un marcador ligero cada pocos minutos. Al reanudar, la diferencia entre el marcador y el
 /// estado actual da el drenaje en Modern Standby sin depender de informes que requieren admin.
@@ -14,6 +16,7 @@ public sealed record StandbyDrain(TimeSpan Asleep, int Percent, double PercentPe
 public sealed class StandbyLedger
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Compact = new();
     private static readonly TimeSpan MinimumGap = TimeSpan.FromMinutes(2);
 
     private readonly string _path;
@@ -24,6 +27,15 @@ public sealed class StandbyLedger
     }
 
     public string Path_ => _path;
+
+    private string HistoryPath
+    {
+        get
+        {
+            var directory = Path.GetDirectoryName(_path);
+            return Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "standby-history.jsonl");
+        }
+    }
 
     public async Task SaveAsync(StandbyRecord record, CancellationToken ct)
     {
@@ -59,6 +71,48 @@ public sealed class StandbyLedger
     /// Solo cuenta como suspensión si el hueco supera dos minutos y ambos extremos estaban en
     /// batería. Un reinicio normal no debe contaminar la estadística.
     /// </summary>
+    /// <summary>Anade el resultado de una espera al historial append-only (una linea JSON por evento).</summary>
+    public async Task AppendDrainAsync(StandbyDrain drain, CancellationToken ct)
+    {
+        var directory = Path.GetDirectoryName(HistoryPath);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+
+        var record = new StandbyDrainRecord(
+            DateTimeOffset.Now, drain.Asleep, drain.Percent, Math.Round(drain.PercentPerHour, 2));
+        var line = JsonSerializer.Serialize(record, Compact) + Environment.NewLine;
+        await File.AppendAllTextAsync(HistoryPath, line, ct);
+    }
+
+    public async Task<StandbyDrainRecord?> LoadLastDrainAsync(CancellationToken ct)
+    {
+        if (!File.Exists(HistoryPath)) return null;
+
+        string[] lines;
+        try
+        {
+            lines = await File.ReadAllLinesAsync(HistoryPath, ct);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+
+        for (var index = lines.Length - 1; index >= 0; index--)
+        {
+            if (string.IsNullOrWhiteSpace(lines[index])) continue;
+            try
+            {
+                return JsonSerializer.Deserialize<StandbyDrainRecord>(lines[index], Compact);
+            }
+            catch (JsonException)
+            {
+                // Linea corrupta (por ejemplo, un corte de energia a mitad de escritura): se ignora.
+            }
+        }
+
+        return null;
+    }
+
     public static StandbyDrain? ComputeDrain(StandbyRecord previous, StandbyRecord current)
     {
         var asleep = current.At - previous.At;

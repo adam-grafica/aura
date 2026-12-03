@@ -26,7 +26,7 @@ internal static class Program
         {
             return command switch
             {
-                "status" => Status(flags),
+                "status" => await StatusAsync(flags),
                 "apply" => await ApplyAsync(flags),
                 "daemon" => await DaemonAsync(flags),
                 "restore" => await RestoreAsync(flags),
@@ -50,7 +50,7 @@ internal static class Program
         }
     }
 
-    private static int Status(string[] flags)
+    private static async Task<int> StatusAsync(string[] flags)
     {
         var sensors = new SystemSensorSource();
         sensors.Read();                       // primera muestra: fija la base de los contadores
@@ -69,6 +69,17 @@ internal static class Program
             Console.Error.WriteLine($"Aviso: no se pudo leer el estado de energía ({ex.Message}).");
         }
 
+        // Ultima espera medida: es la prueba de que la contabilidad sobrevive al cierre de tapa.
+        StandbyDrainRecord? lastDrain = null;
+        try
+        {
+            lastDrain = await new StandbyLedger().LoadLastDrainAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Aviso: no se pudo leer el historial de espera ({ex.Message}).");
+        }
+
         if (HasFlag(flags, "--json"))
         {
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -84,9 +95,19 @@ internal static class Program
                 brightnessPercent = snapshot.BrightnessPercent,
                 temperatureC = snapshot.TemperatureC is double t ? Math.Round(t, 1) : (double?)null,
                 throttleReasons = snapshot.ThrottleReasons,
+                throttleKnown = snapshot.ThrottleKnown,
                 thermalThrottling = snapshot.ThermalThrottling,
                 activePlan = activePlan.ToString(),
                 overlay = overlay?.ToString(),
+                lastStandby = lastDrain is null
+                    ? null
+                    : (object)new
+                    {
+                        at = lastDrain.At,
+                        minutes = Math.Round(lastDrain.Asleep.TotalMinutes, 1),
+                        percent = lastDrain.Percent,
+                        percentPerHour = lastDrain.PercentPerHour
+                    },
                 elevated = IsElevated()
             }, JsonOptions));
             return 0;
@@ -100,9 +121,15 @@ internal static class Program
         Console.WriteLine($"  Inactividad:  {snapshot.IdleTime.TotalSeconds:0.0} s");
         Console.WriteLine($"  Brillo:       {(snapshot.BrightnessPercent >= 0 ? snapshot.BrightnessPercent + "%" : "—")}");
         Console.WriteLine($"  Temperatura:  {(snapshot.TemperatureC is double temp ? $"{temp:0.0} °C" : "no disponible")}");
-        Console.WriteLine($"  Throttling:   {snapshot.ThrottleReasons} (térmico: {(snapshot.ThermalThrottling ? "sí" : "no")})");
+        Console.WriteLine(snapshot.ThrottleKnown
+            ? $"  Throttling:   {snapshot.ThrottleReasons} (térmico: {(snapshot.ThermalThrottling ? "sí" : "no")})"
+            : "  Throttling:   sin muestra (el daemon lo refresca cada 5 min)");
         Console.WriteLine($"  Plan activo:  {activePlan}");
         Console.WriteLine($"  Overlay:      {overlay?.ToString() ?? "desconocido"}");
+        Console.WriteLine(lastDrain is null
+            ? "  Última espera: sin datos todavía"
+            : $"  Última espera: {lastDrain.Percent}% en {lastDrain.Asleep.TotalMinutes:0} min " +
+              $"({lastDrain.PercentPerHour:0.0} %/h · {lastDrain.At:dd/MM HH:mm})");
         Console.WriteLine($"  Elevado:      {(IsElevated() ? "sí" : "no")}");
         return 0;
     }
@@ -577,10 +604,27 @@ internal static class Program
             previous,
             new StandbyRecord(now, current.Source, current.BatteryPercent, capacity.ReadRemainingCapacityMwh() ?? 0));
 
-        if (drain is not null)
+        if (drain is null) return;
+
+        journal.Write(
+            $"Reanudado tras {drain.Asleep.TotalMinutes:0} min: {drain.Percent}% de batería ({drain.PercentPerHour:0.0} %/h en espera).");
+
+        try
         {
-            journal.Write(
-                $"Reanudado tras {drain.Asleep.TotalMinutes:0} min: {drain.Percent}% de batería ({drain.PercentPerHour:0.0} %/h en espera).");
+            await ledger.AppendDrainAsync(drain, ct);
+        }
+        catch (Exception ex)
+        {
+            journal.Write($"No se pudo guardar el historial de espera: {ex.Message}");
+        }
+
+        // El marcador se refresca enseguida: sin esto, una segunda suspensión corta recontaría
+        // el mismo tramo de batería.
+        if (current.Source == PowerSource.Battery)
+        {
+            await ledger.SaveAsync(
+                new StandbyRecord(now, current.Source, current.BatteryPercent, capacity.ReadRemainingCapacityMwh() ?? 0),
+                ct);
         }
     }
 

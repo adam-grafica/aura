@@ -36,7 +36,8 @@ public sealed class FakeSensor : ISensorSource
             idle ?? TimeSpan.Zero,
             brightness,
             temperature,
-            throttleReasons);
+            throttleReasons,
+            throttleReasons != 0);
 }
 
 public sealed class FakeActuator : IActuator
