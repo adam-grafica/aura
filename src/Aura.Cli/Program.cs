@@ -19,7 +19,7 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
-        var command = args.Length == 0 ? "status" : args[0].ToLowerInvariant();
+        var command = args.Length == 0 ? "status" : args[0].TrimStart('-').ToLowerInvariant();
         var flags = args.Skip(1).ToArray();
 
         try
