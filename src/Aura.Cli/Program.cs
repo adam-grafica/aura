@@ -31,6 +31,7 @@ internal static class Program
                 "daemon" => await DaemonAsync(flags),
                 "restore" => await RestoreAsync(flags),
                 "top" => await TopAsync(flags),
+                "standby" => await StandbyAsync(flags),
                 "bench" => await BenchAsync(flags),
                 "install" => await InstallAsync(flags),
                 "uninstall" => await UninstallAsync(flags),
@@ -163,8 +164,10 @@ internal static class Program
         var governor = new Governor(config, sensors, actuator, new SystemClock(), journal, eco);
         var snapshots = new JsonSnapshotStore();
         var standby = new StandbyLedger();
+        var batteryLog = new BatterySampleLog();
         var capacity = new BatteryCapacitySensor();
         var nextStandbyMark = DateTimeOffset.MinValue;
+        var nextBatterySample = DateTimeOffset.MinValue;
         PowerSource? lastStandbySource = null;
         int? savedBrightness = null;
 
@@ -232,6 +235,28 @@ internal static class Program
                     catch (Exception ex)
                     {
                         journal.Write($"No se pudo verificar el plan Aura: {ex.Message}");
+                    }
+                }
+
+                // Serie de batería: solo en batería, un punto por minuto. Con esto se puede
+                // separar el tramo en espera del tramo hibernado al reconstruir la ausencia.
+                if (!dryRun && DateTimeOffset.Now >= nextBatterySample)
+                {
+                    nextBatterySample = DateTimeOffset.Now.AddMinutes(1);
+                    try
+                    {
+                        var sample = sensors.Read();
+                        if (sample.Source == PowerSource.Battery && sample.BatteryPercent >= 0)
+                        {
+                            await batteryLog.AppendAsync(
+                                new BatterySample(DateTimeOffset.Now, sample.BatteryPercent,
+                                    capacity.ReadRemainingCapacityMwh() ?? 0),
+                                cancellation.Token);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        journal.Write($"No se pudo guardar la muestra de batería: {ex.Message}");
                     }
                 }
 
@@ -319,6 +344,103 @@ internal static class Program
     /// Atribucion de carga en vivo: quien consume CPU, IO y RAM durante una ventana, y como se
     /// comporta la cola de CPU (el indicador que de verdad explica la sensacion de fluidez).
     /// </summary>
+    /// <summary>
+    /// Consumo real por tramo según el informe de batería de Windows: separa espera moderna (S0) de
+    /// suspensión (S4), que es justo lo que un marcador propio no puede ver si el proceso se congela.
+    /// </summary>
+    private static async Task<int> StandbyAsync(string[] flags)
+    {
+        var asJson = HasFlag(flags, "--json");
+        var phases = await Task.Run(() => new BatteryReportReader().Read());
+
+        if (phases.Count == 0)
+        {
+            Console.Error.WriteLine("No se pudo leer el informe de batería de Windows.");
+            return 1;
+        }
+
+        var sleeping = phases.Where(phase => phase.IsSleeping).ToArray();
+        var episode = BatteryReportReader.LastSleepEpisode(phases);
+
+        if (asJson)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                phases = sleeping.Select(phase => new
+                {
+                    kind = phase.Kind,
+                    start = phase.Start,
+                    minutes = Math.Round(phase.Duration.TotalMinutes, 1),
+                    onBattery = !phase.OnAc,
+                    chargePercent = phase.FullChargeMWh > 0 ? Math.Round(100.0 * phase.ChargeMWh / phase.FullChargeMWh, 1) : 0,
+                    dischargeMWh = phase.DischargeMWh,
+                    watts = Math.Round(phase.Watts, 2),
+                    percentPerHour = Math.Round(phase.PercentPerHour, 2)
+                }),
+                lastEpisode = new
+                {
+                    hours = Math.Round(episode.Sum(phase => phase.Duration.TotalHours), 2),
+                    dischargeMWh = Consumed(episode),
+                    percent = episode.FirstOrDefault() is UsagePhase first && first.FullChargeMWh > 0
+                        ? Math.Round(100.0 * Consumed(episode) / first.FullChargeMWh, 2)
+                        : 0
+                }
+            }, JsonOptions));
+            return 0;
+        }
+
+        Console.WriteLine("Aura standby · tramos de espera registrados por Windows");
+        Console.WriteLine();
+        Console.WriteLine($"{"INICIO",-17}{"FASE",-18}{"DURACION",-12}{"FUENTE",-8}{"CARGA",8}{"CONSUMO",12}{"%/h",8}");
+
+        foreach (var phase in sleeping.TakeLast(12))
+        {
+            var label = phase.Kind == "ConnectedStandby" ? "Espera moderna" : "Suspendido";
+            var duration = phase.Duration.TotalHours >= 1
+                ? $"{(int)phase.Duration.TotalHours} h {phase.Duration.Minutes:00} min"
+                : $"{phase.Duration.Minutes} min {phase.Duration.Seconds:00} s";
+            var charge = phase.FullChargeMWh > 0 ? $"{100.0 * phase.ChargeMWh / phase.FullChargeMWh:0} %" : "—";
+
+            // Con el cargador puesto el informe trae descarga negativa (está cargando): no es consumo.
+            var watts = phase.OnAc || phase.DischargeMWh <= 0 ? "—" : $"{phase.Watts:0.00} W";
+            var rate = phase.OnAc || phase.DischargeMWh <= 0 ? "—" : $"{phase.PercentPerHour:0.00}";
+
+            Console.WriteLine(
+                $"{phase.Start,-17:dd/MM HH:mm:ss}{label,-18}{duration,-12}{(phase.OnAc ? "red" : "batería"),-8}{charge,8}" +
+                $"{watts,12}{rate,8}");
+        }
+
+        if (episode.Count > 0)
+        {
+            var hours = episode.Sum(phase => phase.Duration.TotalHours);
+            var used = Consumed(episode);
+            var full = episode[0].FullChargeMWh;
+            var percent = full > 0 ? 100.0 * used / full : 0;
+
+            Console.WriteLine();
+            Console.WriteLine(
+                $"Última ausencia: {hours:0.0} h · {used} mWh ({percent:0.0} % de la batería) · " +
+                $"equivalente a {used / 1000.0 / hours:0.00} W de media");
+        }
+
+        return 0;
+    }
+    /// <summary>
+    /// Energía realmente consumida en el episodio. Windows anota el total de la ausencia como valor
+    /// negativo en la fila de reanudación (y negativo también cuando está cargando), así que solo
+    /// cuentan las descargas positivas; si no, la suma se anula a sí misma.
+    /// </summary>
+    /// <summary>Potencia media de un conjunto de tramos que sí descargaron batería.</summary>
+    private static double WattsOf(IReadOnlyList<UsagePhase> phases)
+    {
+        var hours = phases.Sum(phase => phase.Duration.TotalHours);
+        if (hours <= 0) return 0;
+        return phases.Where(phase => phase.DischargeMWh > 0).Sum(phase => phase.DischargeMWh) / 1000.0 / hours;
+    }
+
+    private static int Consumed(IReadOnlyList<UsagePhase> phases) =>
+        phases.Where(phase => phase.DischargeMWh > 0).Sum(phase => phase.DischargeMWh);
+
     private static async Task<int> TopAsync(string[] flags)
     {
         var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "20", out var parsed)
@@ -595,11 +717,60 @@ internal static class Program
         IJournal journal,
         CancellationToken ct)
     {
+        var now = DateTimeOffset.Now;
+        var current = sensors.Read();
+
+        // Fuente autoritativa: el informe de Windows registra los tramos aunque el proceso estuviera
+        // congelado, y no le importa que el cargador se haya conectado antes de abrir la tapa.
+        var phases = await Task.Run(() => new BatteryReportReader().Read(), ct);
+        var episode = BatteryReportReader.LastSleepEpisode(phases);
+        if (episode.Count > 0)
+        {
+            var end = episode[^1].Start + episode[^1].Duration;
+            if (now - end < TimeSpan.FromMinutes(15))
+            {
+                var hours = episode.Sum(phase => phase.Duration.TotalHours);
+                var used = episode.Where(phase => phase.DischargeMWh > 0).Sum(phase => phase.DischargeMWh);
+                var full = episode[0].FullChargeMWh;
+                var percent = full > 0 ? 100.0 * used / full : 0;
+
+                var standby = episode.Where(phase => phase.Kind == "ConnectedStandby").ToArray();
+                var suspended = episode.Where(phase => phase.Kind == "Suspend").ToArray();
+                var standbyWatts = WattsOf(standby);
+                var suspendedWatts = WattsOf(suspended);
+
+                journal.Write(
+                    $"Espera medida: {hours:0.0} h · {used} mWh ({percent:0.0} %). " +
+                    $"S0 {standby.Sum(phase => phase.Duration.TotalMinutes):0} min a {standbyWatts:0.00} W · " +
+                    $"suspendido {suspended.Sum(phase => phase.Duration.TotalHours):0.0} h a {suspendedWatts:0.00} W.");
+
+                try
+                {
+                    await ledger.AppendDrainAsync(
+                        new StandbyDrain(TimeSpan.FromHours(hours), (int)Math.Round(percent),
+                            hours > 0 ? percent / hours : 0),
+                        ct);
+                }
+                catch (Exception ex)
+                {
+                    journal.Write($"No se pudo guardar el historial de espera: {ex.Message}");
+                }
+
+                if (current.Source == PowerSource.Battery)
+                {
+                    await ledger.SaveAsync(
+                        new StandbyRecord(now, current.Source, current.BatteryPercent,
+                            capacity.ReadRemainingCapacityMwh() ?? 0), ct);
+                }
+
+                return;
+            }
+        }
+
+        // Respaldo: marcador propio, por si el informe no estuviera disponible.
         var previous = await ledger.LoadAsync(ct);
         if (previous is null) return;
 
-        var now = DateTimeOffset.Now;
-        var current = sensors.Read();
         var drain = StandbyLedger.ComputeDrain(
             previous,
             new StandbyRecord(now, current.Source, current.BatteryPercent, capacity.ReadRemainingCapacityMwh() ?? 0));
@@ -637,7 +808,7 @@ internal static class Program
     private static int Unknown(string command)
     {
         Console.Error.WriteLine($"Comando desconocido: {command}");
-        return Usage("status|top|apply|daemon|restore|bench|install|uninstall|config");
+        return Usage("status|top|standby|apply|daemon|restore|bench|install|uninstall|config");
     }
 
     private sealed class NoopEcoQosCoordinator : IEcoQosCoordinator
