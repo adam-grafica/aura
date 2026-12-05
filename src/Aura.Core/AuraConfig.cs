@@ -23,6 +23,11 @@ public sealed record AuraConfig
     public TimeSpan DriftGrace { get; init; } = TimeSpan.FromSeconds(30);
     public bool EnableEcoQos { get; init; } = true;
 
+    // Prioridad del primer plano en corriente alterna: "above" (por defecto), "high" o "off".
+    // El banco de latencia mostro la misma mejora con "above" (p95 20 -> 2,1 ms) que con "high"
+    // (1,6 ms) y menos capacidad de adelantar al audio o a las herramientas del usuario.
+    public string ForegroundBoost { get; init; } = "above";
+
     // FluidityGuard: cuando la cola de CPU o el tiempo en DPC suben, el fondo se limita más.
     public double PressureElevatedQueueLength { get; init; } = 4;
     public double PressureCriticalQueueLength { get; init; } = 8;
@@ -99,6 +104,8 @@ public sealed record AuraConfig
             throw new ArgumentException("PressureCriticalDpcPercent debe ser mayor que PressureElevatedDpcPercent.");
         if (PressureEnterDwell <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(PressureEnterDwell));
         if (PressureReleaseDwell <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(PressureReleaseDwell));
+        if (ForegroundBoost is not ("off" or "above" or "high"))
+            throw new ArgumentException("ForegroundBoost debe ser \"off\", \"above\" o \"high\".", nameof(ForegroundBoost));
     }
 
     private static void CheckRange(int value, int min, int max, string name)

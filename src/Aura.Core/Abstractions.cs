@@ -55,3 +55,17 @@ public interface IBackgroundModeActuator
 {
     bool TrySet(int pid, bool enabled);
 }
+
+/// <summary>Nivel al que se eleva el proceso que tiene el foco. Nunca por encima de lo que ya tenia.</summary>
+public enum ForegroundBoostLevel { AboveNormal, High }
+
+/// <summary>
+/// Prioridad del proceso en primer plano. Subirla hace que Windows le devuelva el turno antes
+/// cuando el fondo satura el procesador; se revierte al cambiar de ventana, al pasar a bateria
+/// o al pausar. Nunca se baja la prioridad de nada.
+/// </summary>
+public interface IForegroundBoost
+{
+    bool Hold(int pid, ForegroundBoostLevel level);
+    bool Release();
+}

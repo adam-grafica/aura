@@ -194,7 +194,11 @@ internal static class Program
         }
 
         var (config, journal, plans, actuator, sensors, eco) = Build(dryRun);
-        var governor = new Governor(config, sensors, actuator, new SystemClock(), journal, eco);
+
+        // El actuador de prioridad vive lo que vive el daemon: al salir restaura la clase original
+        // del proceso que tuviera el foco, porque esa prioridad persistiria tras nuestra muerte.
+        using var boost = dryRun ? null : new ForegroundBoostActuator();
+        var governor = new Governor(config, sensors, actuator, new SystemClock(), journal, eco, boost);
         var snapshots = new JsonSnapshotStore();
         var standby = new StandbyLedger();
         var batteryLog = new BatterySampleLog();
@@ -381,6 +385,7 @@ internal static class Program
             }
         }
 
+        boost?.Release();
         await eco.ReleaseAllAsync(CancellationToken.None);
         journal.Write("Aura daemon detenido.");
         return 0;
@@ -749,7 +754,7 @@ internal static class Program
     }
     private static async Task<int> BenchAsync(string[] flags)
     {
-        if (flags.Length == 0) return Usage("bench cpu|disk|battery|compare");
+        if (flags.Length == 0) return Usage("bench cpu|disk|battery|latency|fluidity|compare");
         var kind = flags[0].ToLowerInvariant();
         var label = ValueOf(flags, "--label") ?? kind;
         var store = new BenchStore();
@@ -893,6 +898,89 @@ internal static class Program
             return 0;
         }
 
+        if (kind == "latency")
+        {
+            var workers = int.TryParse(ValueOf(flags, "--workers") ?? "16", out var parsedWorkers)
+                ? Math.Clamp(parsedWorkers, 1, Environment.ProcessorCount * 3)
+                : 16;
+            var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "30", out var parsedSeconds)
+                ? Math.Clamp(parsedSeconds, 5, 120)
+                : 30;
+            var starts = int.TryParse(ValueOf(flags, "--starts") ?? "5", out var parsedStarts)
+                ? Math.Clamp(parsedStarts, 0, 20)
+                : 5;
+            var asJson = HasFlag(flags, "--json");
+            var boost = (ValueOf(flags, "--priority") ?? "high").ToLowerInvariant() switch
+            {
+                "above" or "sobre-normal" => LatencyBoost.AboveNormal,
+                _ => LatencyBoost.High
+            };
+            var boostLabel = LatencyBoostLabels.Of(boost);
+
+            var source = new SystemSensorSource().Read().Source;
+            if (source != PowerSource.Ac)
+                Console.Error.WriteLine("Aviso: en batería el overlay no es el modo ultrafluido; la latencia se mide igual.");
+
+            SpawnGateResult? gate = null;
+            if (starts > 0)
+            {
+                Console.WriteLine($"Puerta de arranque · {starts} lanzamientos del ejecutable (comando version)…");
+                gate = await LatencyBench.MeasureSpawnAsync(starts, CancellationToken.None);
+                if (gate is null) Console.WriteLine("  Sin dato: no se pudo lanzar el hijo.");
+                else Console.WriteLine($"  Mediana {gate.MedianMs:0} ms · peor {gate.WorstMs:0} ms ({gate.Completed}/{gate.Requested})");
+                Console.WriteLine();
+            }
+
+            Console.WriteLine($"Banco de latencia · {workers} procesos de carga · ventanas de {seconds} s · prioridad normal y {boostLabel} alternas");
+            Console.WriteLine();
+            var results = await LatencyBench.RunAsync(
+                workers, TimeSpan.FromSeconds(seconds), boost,
+                line => Console.WriteLine("  " + line), CancellationToken.None);
+
+            var (improvement, loadDelta, pairs) = LatencyBench.Compare(results);
+
+            if (asJson)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    workers,
+                    seconds,
+                    source = source.ToString(),
+                    spawn = gate,
+                    boost = boostLabel,
+                    phases = results,
+                    p95ImprovementPercent = improvement,
+                    loadDeltaCores = loadDelta,
+                    accepted = LatencyBench.Accept(improvement, loadDelta)
+                }, JsonOptions));
+                return 0;
+            }
+
+            Console.WriteLine();
+            var header = $"{"Fase",-10}{"prio",8}{"p50",8}{"p95",8}{"p99",8}{"tirones",9}{"cola",8}{"carga",8}";
+            Console.WriteLine(header);
+            foreach (var r in results)
+            {
+                Console.WriteLine(
+                    $"{r.Phase,-10}{r.Priority,8}{r.P50Ms,8:0.0}{r.P95Ms,8:0.0}{r.P99Ms,8:0.0}" +
+                    $"{r.StutterPercent,8:0.0}%{r.QueueMean,8:0.0}{r.LoadCores,8:0.0}");
+            }
+
+            Console.WriteLine();
+            if (pairs == 0)
+            {
+                Console.WriteLine("Sin parejas válidas: no hay veredicto.");
+                return 0;
+            }
+
+            Console.WriteLine($"Delta prioridad {boostLabel} − normal ({pairs} pareja{(pairs == 1 ? "" : "s")}): " +
+                              $"p95 {improvement:+0.0;-0.0;0.0} % · carga del fondo {loadDelta:+0.00;-0.00;0.00} núcleos");
+            Console.WriteLine(LatencyBench.Accept(improvement, loadDelta)
+                ? $"Veredicto: la palanca supera el {LatencyBench.AcceptancePercent:0} % y no frena el fondo → candidata aceptada."
+                : $"Veredicto: no alcanza el {LatencyBench.AcceptancePercent:0} % de mejora con el fondo intacto → se descarta.");
+            return 0;
+        }
+
         if (kind == "compare")
         {
             if (flags.Length < 3) return Usage("bench compare <baseline.json> <tuned.json>");
@@ -907,7 +995,7 @@ internal static class Program
             return 0;
         }
 
-        return Usage("bench cpu|disk|battery|compare");
+        return Usage("bench cpu|disk|battery|latency|fluidity|compare");
     }
 
     private static async Task<int> InstallAsync(string[] flags)

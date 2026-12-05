@@ -18,6 +18,79 @@ public class GovernorTests
         return (governor, clock, sensor, actuator, eco);
     }
 
+
+    private static (Governor Gov, FakeClock Clock, FakeSensor Sensor, FakeForegroundBoost Boost) BuildWithBoost(
+        AuraConfig? config = null, bool ac = true, bool active = true, int pid = 100)
+    {
+        var clock = new FakeClock();
+        var sensor = new FakeSensor { Snapshot = FakeSensor.Make(ac: ac, active: active, foregroundPid: pid) };
+        var boost = new FakeForegroundBoost();
+        var governor = new Governor(
+            config ?? new AuraConfig(), sensor, new FakeActuator(), clock, new NullJournal(),
+            new FakeEcoCoordinator(), boost);
+        return (governor, clock, sensor, boost);
+    }
+
+    [Fact]
+    public async Task Ac_ActiveUser_PrioritizesForeground()
+    {
+        var (gov, _, _, boost) = BuildWithBoost(ac: true, active: true, pid: 4242);
+        await gov.TickAsync(default);
+
+        Assert.Equal((4242, ForegroundBoostLevel.AboveNormal), Assert.Single(boost.Holds));
+    }
+
+    [Fact]
+    public async Task HighConfig_UsesHighPriority()
+    {
+        var (gov, _, _, boost) = BuildWithBoost(new AuraConfig { ForegroundBoost = "high" });
+        await gov.TickAsync(default);
+
+        Assert.Equal(ForegroundBoostLevel.High, Assert.Single(boost.Holds).Level);
+    }
+
+    [Fact]
+    public async Task Battery_NeverBoosts()
+    {
+        var (gov, _, _, boost) = BuildWithBoost(ac: false);
+        await gov.TickAsync(default);
+
+        Assert.Empty(boost.Holds);
+        Assert.True(boost.Releases > 0);
+    }
+
+    [Fact]
+    public async Task IdleUser_ReleasesForeground()
+    {
+        var (gov, _, sensor, boost) = BuildWithBoost(active: true);
+        await gov.TickAsync(default);
+        sensor.Snapshot = FakeSensor.Make(active: false);
+        await gov.TickAsync(default);
+
+        Assert.Single(boost.Holds);
+        Assert.True(boost.Releases > 0);
+    }
+
+    [Fact]
+    public async Task Pause_ReleasesForeground()
+    {
+        var (gov, _, _, boost) = BuildWithBoost(active: true);
+        await gov.TickAsync(default);
+        gov.Mode = AuraMode.Pause;
+        await gov.TickAsync(default);
+
+        Assert.True(boost.Releases > 0);
+    }
+
+    [Fact]
+    public async Task OffConfig_DoesNotBoost()
+    {
+        var (gov, _, _, boost) = BuildWithBoost(new AuraConfig { ForegroundBoost = "off" });
+        await gov.TickAsync(default);
+
+        Assert.Empty(boost.Holds);
+    }
+
     [Fact]
     public async Task Ac_EntersPerformance()
     {

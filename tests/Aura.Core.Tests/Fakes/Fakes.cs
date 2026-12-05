@@ -105,3 +105,20 @@ public sealed class FakeEcoCoordinator : IEcoQosCoordinator
         return Task.CompletedTask;
     }
 }
+public sealed class FakeForegroundBoost : IForegroundBoost
+{
+    public List<(int Pid, ForegroundBoostLevel Level)> Holds { get; } = new();
+    public int Releases { get; private set; }
+
+    public bool Hold(int pid, ForegroundBoostLevel level)
+    {
+        Holds.Add((pid, level));
+        return true;
+    }
+
+    public bool Release()
+    {
+        Releases++;
+        return true;
+    }
+}

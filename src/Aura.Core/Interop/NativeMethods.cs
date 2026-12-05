@@ -69,6 +69,7 @@ internal static class NativeMethods
     internal const int SystemBatteryState = 5;
 
     internal const uint ProcessSetInformation = 0x0200;
+    internal const uint ProcessQueryLimitedInformation = 0x1000;
     internal const int ProcessPowerThrottling = 4;
     internal const uint PowerThrottlingExecutionSpeed = 0x1;
 
@@ -138,6 +139,18 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     internal static extern bool SetPriorityClass(IntPtr process, uint priorityClass);
+
+    [DllImport("kernel32.dll")]
+    internal static extern uint GetPriorityClass(IntPtr process);
+
+    [DllImport("kernel32.dll")]
+    internal static extern IntPtr GetCurrentProcess();
+
+    // Clases de prioridad documentadas. El proceso del primer plano sube a High solo mientras
+    // tiene el foco; al cambiar de ventana vuelve a Normal.
+    internal const uint NormalPriorityClass = 0x00000020;
+    internal const uint AboveNormalPriorityClass = 0x00008000;
+    internal const uint HighPriorityClass = 0x00000080;
 
     // Resolución del temporizador del proceso: desde Windows 10 2004 afecta solo a este proceso,
     // así que la sonda puede medir Sleep(10) sin alterar el resto del sistema.

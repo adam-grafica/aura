@@ -15,6 +15,7 @@ public sealed class Governor
     private readonly IClock _clock;
     private readonly IJournal _journal;
     private readonly IEcoQosCoordinator _eco;
+    private readonly IForegroundBoost? _boost;
     private readonly FluidityGuard _fluidity;
 
     private AuraMode _mode = AuraMode.Auto;
@@ -36,8 +37,16 @@ public sealed class Governor
     private DateTimeOffset? _brightnessManualUntil;
 
     private FluidityLevel _lastFluidityLevel = FluidityLevel.Calm;
+    private int _boostedPid;
 
-    public Governor(AuraConfig config, ISensorSource sensors, IActuator actuator, IClock clock, IJournal journal, IEcoQosCoordinator eco)
+    public Governor(
+        AuraConfig config,
+        ISensorSource sensors,
+        IActuator actuator,
+        IClock clock,
+        IJournal journal,
+        IEcoQosCoordinator eco,
+        IForegroundBoost? boost = null)
     {
         config.Validate();
         _config = config;
@@ -46,6 +55,7 @@ public sealed class Governor
         _clock = clock;
         _journal = journal;
         _eco = eco;
+        _boost = boost;
         _fluidity = new FluidityGuard(config.ToFluidityThresholds());
     }
 
@@ -78,6 +88,15 @@ public sealed class Governor
         if (Mode == AuraMode.Pause)
         {
             LastReason = "pausado";
+            if (_boost is not null)
+            {
+                _boost.Release();
+                if (_boostedPid != 0)
+                {
+                    _boostedPid = 0;
+                    _journal.Write("Prioridad del primer plano restaurada (pausa).");
+                }
+            }
             await _eco.ReleaseAllAsync(ct).ConfigureAwait(false);
             return;
         }
@@ -121,6 +140,48 @@ public sealed class Governor
             && Mode != AuraMode.Performance;
 
         await _eco.SyncAsync(ecoWanted, snapshot.ForegroundPid, level != FluidityLevel.Calm, ct).ConfigureAwait(false);
+        UpdateForegroundBoost(snapshot);
+    }
+
+    /// <summary>
+    /// Eleva la prioridad del proceso con el foco solo cuando el usuario esta delante, en
+    /// corriente alterna y en modo automatico o rendimiento. Al soltarlo se restaura su clase
+    /// original; nunca se baja la prioridad de nada.
+    /// </summary>
+    private void UpdateForegroundBoost(in SensorSnapshot snapshot)
+    {
+        if (_boost is null) return;
+
+        var wanted = _config.ForegroundBoost != "off"
+            && snapshot.Source == PowerSource.Ac
+            && snapshot.UserActive
+            && snapshot.ForegroundPid > 0
+            && (Mode == AuraMode.Auto || Mode == AuraMode.Performance);
+
+        if (!wanted)
+        {
+            _boost.Release();
+            if (_boostedPid != 0)
+            {
+                _boostedPid = 0;
+                _journal.Write("Prioridad del primer plano restaurada.");
+            }
+            return;
+        }
+
+        if (snapshot.ForegroundPid == _boostedPid) return;
+
+        var level = _config.ForegroundBoost == "high" ? ForegroundBoostLevel.High : ForegroundBoostLevel.AboveNormal;
+        if (_boost.Hold(snapshot.ForegroundPid, level))
+        {
+            _boostedPid = snapshot.ForegroundPid;
+            _journal.Write($"Primer plano priorizado ({_config.ForegroundBoost}, PID {snapshot.ForegroundPid}).");
+        }
+        else if (_boostedPid != 0)
+        {
+            _boostedPid = 0;
+            _journal.Write("Prioridad del primer plano restaurada.");
+        }
     }
 
     /// <summary>Adapta el snapshot a la muestra que consume el guard (evita acoplar dominios).</summary>
