@@ -1,0 +1,124 @@
+<Window x:Class="Aura.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:Aura.App.Controls"
+        Title="Aura" Width="420" Height="560" MinWidth="420" MinHeight="560"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Text}"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI Variable Text, Segoe UI"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="120" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Cabecera: anillo, fuente, consumo y autonomía -->
+        <Border Grid.Row="0" Background="{StaticResource Card}" CornerRadius="12" Padding="14,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Grid Width="76" Height="76" VerticalAlignment="Center">
+                    <controls:BatteryRing x:Name="Ring" Percent="0" />
+                    <TextBlock x:Name="RingPercent" Text="—" FontSize="19" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
+
+                <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="SourceText" Text="Conectando…" FontSize="12" Foreground="{StaticResource Muted}" />
+                    <TextBlock x:Name="WattsText" Text="—" FontSize="22" FontWeight="SemiBold" Margin="0,2,0,0" />
+                    <TextBlock x:Name="AutonomyText" Text="autonomía —" FontSize="12" Foreground="{StaticResource Muted}" />
+                    <TextBlock x:Name="HealthText" Text=" " FontSize="11" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Modo -->
+        <UniformGrid Grid.Row="1" Columns="4" Margin="0,10,0,0">
+            <RadioButton x:Name="ModeAuto" Style="{StaticResource Pill}" Content="Auto" GroupName="Mode"
+                         Margin="0,0,6,0" Click="Mode_Click" Tag="Auto" />
+            <RadioButton x:Name="ModePerformance" Style="{StaticResource Pill}" Content="Rendimiento" GroupName="Mode"
+                         Margin="0,0,6,0" Click="Mode_Click" Tag="Performance" />
+            <RadioButton x:Name="ModeEco" Style="{StaticResource Pill}" Content="Eco" GroupName="Mode"
+                         Margin="0,0,6,0" Click="Mode_Click" Tag="Eco" />
+            <RadioButton x:Name="ModePause" Style="{StaticResource Pill}" Content="Pausa" GroupName="Mode"
+                         Click="Mode_Click" Tag="Pause" />
+        </UniformGrid>
+
+        <!-- Detalle -->
+        <Border Grid.Row="2" Background="{StaticResource Card}" CornerRadius="12" Padding="14,10" Margin="0,10,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="26" />
+                    <RowDefinition Height="26" />
+                    <RowDefinition Height="26" />
+                    <RowDefinition Height="26" />
+                    <RowDefinition Height="26" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Text="Perfil" Foreground="{StaticResource Muted}" FontSize="12" />
+                <TextBlock Grid.Row="0" Grid.Column="1" x:Name="ProfileText" Text="—" FontSize="12" HorizontalAlignment="Right" />
+
+                <TextBlock Grid.Row="1" Text="Fluidez" Foreground="{StaticResource Muted}" FontSize="12" />
+                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <TextBlock x:Name="FluidityText" Text="—" FontSize="12" />
+                    <TextBlock x:Name="PressureText" Text="" FontSize="12" Foreground="{StaticResource Muted}" Margin="8,0,0,0" />
+                </StackPanel>
+
+                <TextBlock Grid.Row="2" Text="Primer plano" Foreground="{StaticResource Muted}" FontSize="12" />
+                <TextBlock Grid.Row="2" Grid.Column="1" x:Name="ForegroundText" Text="—" FontSize="12"
+                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+
+                <TextBlock Grid.Row="3" Text="Brillo" Foreground="{StaticResource Muted}" FontSize="12" />
+                <TextBlock Grid.Row="3" Grid.Column="1" x:Name="BrightnessText" Text="—" FontSize="12" HorizontalAlignment="Right" />
+
+                <TextBlock Grid.Row="4" Text="Térmica" Foreground="{StaticResource Muted}" FontSize="12" />
+                <TextBlock Grid.Row="4" Grid.Column="1" x:Name="ThermalText" Text="—" FontSize="12" HorizontalAlignment="Right" />
+
+                <TextBlock Grid.Row="5" Grid.ColumnSpan="2" x:Name="UptimeText" Text=" " FontSize="11"
+                           Foreground="{StaticResource Muted}" Margin="0,6,0,0" />
+            </Grid>
+        </Border>
+
+        <!-- Sparkline -->
+        <Border Grid.Row="3" Background="{StaticResource Card}" CornerRadius="12" Padding="14,8" Margin="0,10,0,0">
+            <StackPanel>
+                <DockPanel>
+                    <TextBlock Text="CPU · 60 s" FontSize="11" Foreground="{StaticResource Muted}" />
+                    <TextBlock x:Name="CpuText" Text="—" FontSize="11" HorizontalAlignment="Right" DockPanel.Dock="Right" />
+                </DockPanel>
+                <controls:Sparkline x:Name="CpuSpark" Height="42" Margin="0,6,0,0"
+                                    Stroke="{StaticResource Accent}" />
+            </StackPanel>
+        </Border>
+
+        <!-- Acciones -->
+        <UniformGrid Grid.Row="4" Columns="3" Margin="0,10,0,0">
+            <Button x:Name="BenchButton" Style="{StaticResource GhostButton}" Content="Benchmark CPU"
+                    Margin="0,0,6,0" Click="Bench_Click" />
+            <Button x:Name="LogButton" Style="{StaticResource GhostButton}" Content="Registro"
+                    Margin="0,0,6,0" Click="Log_Click" />
+            <Button x:Name="RestoreButton" Style="{StaticResource GhostButton}" Content="Restaurar"
+                    Click="Restore_Click" />
+        </UniformGrid>
+
+        <!-- Estado de conexión -->
+        <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="2,10,0,0">
+            <Ellipse x:Name="ConnectionDot" Width="7" Height="7" Fill="{StaticResource Warn}" VerticalAlignment="Center" />
+            <TextBlock x:Name="ConnectionText" Text="Sin conexión con el daemon" FontSize="11"
+                       Foreground="{StaticResource Muted}" Margin="7,0,0,0" />
+        </StackPanel>
+    </Grid>
+</Window>

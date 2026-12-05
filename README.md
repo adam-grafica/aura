@@ -2,7 +2,7 @@
 
 Agente autónomo de energía y fluidez para Windows 11. Gobierna el perfil de energía, el brillo y el fondo según la fuente de alimentación, la batería, la carga de CPU, la app en primer plano y la inactividad. Todo es reversible: restaura tu plan original con un comando.
 
-Estado actual: **v0 (núcleo medible)**. El panel WPF llega en v1; el autoarranque por tarea al logon ya está implementado.
+Estado actual: **v0 (núcleo medible) + panel WPF en curso**. El autoarranque por tarea al logon ya está implementado.
 
 ## Qué hace
 
@@ -15,6 +15,7 @@ Estado actual: **v0 (núcleo medible)**. El panel WPF llega en v1; el autoarranq
 - **Modern Standby:** hiberna a los 20 min en batería, para cortar el drenaje en mochila.
 - **Brillo manual:** si cambias el brillo con Fn, Aura cede el control 30 min y lo registra.
 - **Reconciliación:** si Windows u otro programa cambia el overlay, Aura lo corrige tras 30 s de gracia.
+- **Panel y bandeja:** `Aura.App` muestra batería, consumo, autonomía, fluidez y primer plano; cambia el modo (Auto / Rendimiento / Eco / Pausa) y se esconde en la bandeja. Solo habla con el daemon por un pipe local; no toca la energía por su cuenta.
 - **Rollback:** uninstall restaura plan, overlay, brillo y valores de suspensión, y elimina el plan Aura.
 
 ## Comandos
@@ -30,6 +31,13 @@ aura install [--dry-run]
 aura uninstall [--dry-run]
 aura restore [--dry-run]
 aura config
+~~~
+
+Panel:
+
+~~~powershell
+powershell -ExecutionPolicy Bypass -File scriptspublish.ps1
+artifactspublishpanelAura.App.exe
 ~~~
 
 apply, daemon, install, uninstall y restore real requieren consola elevada.
@@ -61,9 +69,10 @@ Detiene la tarea, restaura el snapshot, elimina la tarea y la carpeta. Si el pla
 ## Estructura
 
 ~~~
-src/Aura.Core/          dominio, sensores, actuadores, gobernador, snapshot, benchmarks
+src/Aura.Core/          dominio, sensores, actuadores, gobernador, snapshot, benchmarks, IPC
 src/Aura.Cli/           comandos y daemon
-tests/Aura.Core.Tests/  145 pruebas unitarias (incluye integración de prioridad) (gobernador, fluidez, reglas, snapshot, EcoQoS, benchmarks, tarea)
+src/Aura.App/           panel WPF y bandeja
+tests/Aura.Core.Tests/  150 pruebas (incluye integración de prioridad y pipe) (gobernador, fluidez, reglas, snapshot, EcoQoS, benchmarks, tarea)
 scripts/                publish / install / uninstall
 docs/                   spec, plan y reportes
 ~~~
@@ -72,6 +81,7 @@ docs/                   spec, plan y reportes
 
 - Sin panel gráfico todavía (v1).
 - La térmica de W3 (10 min de carga) está pendiente de una ventana sin nadie delante.
+- El panel aún no lista apps de fondo ni se instala con el sistema: se ejecuta desde artifacts.
 - El sensor térmico ACPI no está expuesto en este equipo; se usa PDH `Throttle Reasons` en segundo plano (muestra cada 5 min).
 - La medición de batería requiere desenchufar y no suspender.
 - Multi-usuario y cambio rápido de sesión no soportados.

@@ -6,6 +6,7 @@ using Aura.Core.Actuators;
 using Aura.Core.Bench;
 using Aura.Core.EcoQos;
 using Aura.Core.Governance;
+using Aura.Core.Ipc;
 using Aura.Core.Persistence;
 using Aura.Core.Power;
 using Aura.Core.Sensors;
@@ -230,6 +231,12 @@ internal static class Program
 
         journal.Write($"Aura daemon iniciado ({(dryRun ? "dry-run" : "real")}).");
 
+        // Panel: el daemon es el único que lee sensores y manda; el pipe solo expone estado y
+        // el cambio de modo. Lista cerrada de comandos en AuraIpc.Commands.
+        var startedAt = DateTimeOffset.Now;
+        var ipc = new AuraIpcServer(request => HandleIpc(request, governor, sensors, journal, startedAt));
+        _ = Task.Run(() => ipc.RunAsync(cancellation.Token));
+
         // Contabilidad de suspensión: si el marcador previo es antiguo, el equipo estuvo dormido.
         if (!dryRun && await standby.LoadAsync(CancellationToken.None) is StandbyRecord previous)
         {
@@ -389,6 +396,67 @@ internal static class Program
         await eco.ReleaseAllAsync(CancellationToken.None);
         journal.Write("Aura daemon detenido.");
         return 0;
+    }
+
+
+    /// <summary>
+    /// Atiende al panel. Se ejecuta en el hilo del pipe: lee sensores una vez y devuelve el
+    /// estado; para "mode" cambia el modo del gobernador. Nada más se acepta.
+    /// </summary>
+    private static AuraReply HandleIpc(
+        AuraRequest request, Governor governor, ISensorSource sensors, IJournal journal, DateTimeOffset startedAt)
+    {
+        switch (request.Command.ToLowerInvariant())
+        {
+            case "status":
+                return new AuraReply(true, Status: BuildIpcStatus(governor, sensors, startedAt));
+
+            case "mode":
+                if (!Enum.TryParse<AuraMode>(request.Argument, ignoreCase: true, out var mode))
+                    return new AuraReply(false, "Modo inválido (Auto, Performance, Eco o Pause).");
+
+                governor.Mode = mode;
+                journal.Write($"Modo desde el panel: {mode}.");
+                return new AuraReply(true, Status: BuildIpcStatus(governor, sensors, startedAt));
+
+            default:
+                return new AuraReply(false, "Comando no permitido.");
+        }
+    }
+
+    private static AuraStatus BuildIpcStatus(Governor governor, ISensorSource sensors, DateTimeOffset startedAt)
+    {
+        var snapshot = sensors.Read();
+        var capacity = new BatteryCapacitySensor();
+
+        string? foregroundName = null;
+        if (snapshot.ForegroundPid > 0)
+        {
+            try { foregroundName = System.Diagnostics.Process.GetProcessById(snapshot.ForegroundPid).ProcessName; }
+            catch { /* proceso terminado */ }
+        }
+
+        return new AuraStatus(
+            snapshot.Source.ToString(),
+            snapshot.BatteryPercent,
+            capacity.ReadRemainingCapacityMwh(),
+            capacity.ReadFullChargeCapacityMwh(),
+            snapshot.DischargeRateMw,
+            governor.Mode.ToString(),
+            governor.CurrentProfile.ToString(),
+            governor.Fluidity.ToString(),
+            snapshot.CpuQueueLength,
+            snapshot.DpcPercent,
+            snapshot.BrightnessPercent,
+            snapshot.TemperatureC,
+            snapshot.ThermalThrottling,
+            snapshot.ThrottleKnown,
+            Math.Round(snapshot.IdleTime.TotalSeconds, 1),
+            snapshot.ForegroundPid,
+            foregroundName,
+            (int)(DateTimeOffset.Now - startedAt).TotalSeconds,
+            Math.Round(snapshot.CpuTotalPercent, 1),
+            Math.Round(snapshot.ForegroundCpuPercent, 1));
     }
 
     private static async Task<int> RestoreAsync(string[] flags)
