@@ -95,39 +95,33 @@ public sealed class EcoQosCoordinator : IEcoQosCoordinator
 
     private readonly IActuator _actuator;
     private readonly IProcessCatalog _catalog;
-    private readonly IReadOnlySet<string> _curated;
-    private readonly IReadOnlySet<string> _neverThrottle;
+    private readonly ProcessRuleSet _rules;
+    private readonly IBackgroundModeActuator? _background;
     private readonly HashSet<int> _throttled = new();
+    private readonly HashSet<int> _backgrounded = new();
     private readonly object _gate = new();
-    private DateTimeOffset _lastRefresh = DateTimeOffset.MinValue;
 
-    public EcoQosCoordinator(IActuator actuator, IProcessCatalog catalog, IReadOnlySet<string>? curated = null, IReadOnlySet<string>? neverThrottle = null)
+    private DateTimeOffset _lastRefresh = DateTimeOffset.MinValue;
+    private bool _lastPressure;
+
+    public EcoQosCoordinator(
+        IActuator actuator,
+        IProcessCatalog catalog,
+        ProcessRuleSet? rules = null,
+        IBackgroundModeActuator? background = null)
     {
         _actuator = actuator;
         _catalog = catalog;
-        _curated = curated ?? DefaultCurated;
-        _neverThrottle = neverThrottle ?? DefaultNeverThrottle;
+        _rules = rules ?? ProcessRuleSet.Default;
+        _background = background;
     }
-
-    public static IReadOnlySet<string> DefaultCurated { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "onedrive", "googledrivefs", "dropbox", "teams", "ms-teams", "slack", "discord", "spotify",
-        "adobe cclibrary", "ccxprocess", "adobeupdateservice", "googleupdate", "microsoftedgeupdate",
-        "docker desktop", "docker desktop backend", "jetbrains toolbox", "steam", "steamwebhelper"
-    };
-
-    public static IReadOnlySet<string> DefaultNeverThrottle { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "chrome", "msedge", "firefox", "zed", "code", "devenv", "explorer", "dwm", "csrss", "winlogon",
-        "wininit", "services", "lsass", "svchost"
-    };
 
     public IReadOnlyCollection<int> ThrottledPids
     {
         get { lock (_gate) return _throttled.ToArray(); }
     }
 
-    public async Task SyncAsync(bool enable, int foregroundPid, CancellationToken ct)
+    public async Task SyncAsync(bool enable, int foregroundPid, bool underPressure, CancellationToken ct)
     {
         if (!enable)
         {
@@ -135,42 +129,72 @@ public sealed class EcoQosCoordinator : IEcoQosCoordinator
             return;
         }
 
-        if (DateTimeOffset.Now - _lastRefresh < RefreshInterval) return;
+        // La presión manda: un cambio de estado se aplica en el acto, sin esperar el refresco
+        // periódico. Es justo el momento en que la interfaz empieza a notarse lenta.
+        var pressureChanged = underPressure != _lastPressure;
+        if (!pressureChanged && DateTimeOffset.Now - _lastRefresh < RefreshInterval) return;
+
         _lastRefresh = DateTimeOffset.Now;
+        _lastPressure = underPressure;
 
         var processes = _catalog.List();
         var tree = _catalog.GetProcessTree(foregroundPid);
-        var target = EcoQosPlanner.Plan(processes, foregroundPid, tree, _curated, _neverThrottle);
-        var desired = new HashSet<int>(target);
 
-        int[] toEnable;
-        int[] toDisable;
+        var ecoTarget = EcoQosPlanner.Plan(processes, foregroundPid, tree, _rules, underPressure);
+        var bgTarget = _background is null
+            ? Array.Empty<int>()
+            : EcoQosPlanner.PlanBackground(processes, foregroundPid, tree, _rules);
+
+        var desiredEco = new HashSet<int>(ecoTarget);
+        var desiredBg = new HashSet<int>(bgTarget);
+
+        int[] ecoOn, ecoOff, bgOn, bgOff;
         lock (_gate)
         {
-            toEnable = desired.Where(pid => !_throttled.Contains(pid)).ToArray();
-            toDisable = _throttled.Where(pid => !desired.Contains(pid)).ToArray();
+            ecoOn = desiredEco.Where(pid => !_throttled.Contains(pid)).ToArray();
+            ecoOff = _throttled.Where(pid => !desiredEco.Contains(pid)).ToArray();
+            bgOn = desiredBg.Where(pid => !_backgrounded.Contains(pid)).ToArray();
+            bgOff = _backgrounded.Where(pid => !desiredBg.Contains(pid)).ToArray();
 
-            foreach (var pid in toDisable) _throttled.Remove(pid);
-            foreach (var pid in toEnable) _throttled.Add(pid);
+            foreach (var pid in ecoOff) _throttled.Remove(pid);
+            foreach (var pid in ecoOn) _throttled.Add(pid);
+            foreach (var pid in bgOff) _backgrounded.Remove(pid);
+            foreach (var pid in bgOn) _backgrounded.Add(pid);
         }
 
-        foreach (var pid in toEnable)
+        foreach (var pid in ecoOn)
             await _actuator.SetEcoQosAsync(pid, true, ct).ConfigureAwait(false);
 
-        foreach (var pid in toDisable)
+        foreach (var pid in ecoOff)
             await _actuator.SetEcoQosAsync(pid, false, ct).ConfigureAwait(false);
+
+        if (_background is null) return;
+
+        // El modo de fondo va después de EcoQoS: PROCESS_MODE_BACKGROUND_BEGIN también ajusta la
+        // clase de prioridad, así que el último que escribe es el que define el resultado final.
+        foreach (var pid in bgOn)
+            _background.TrySet(pid, true);
+
+        foreach (var pid in bgOff)
+            _background.TrySet(pid, false);
     }
 
     public async Task ReleaseAllAsync(CancellationToken ct)
     {
-        int[] pids;
+        int[] ecoPids;
+        int[] bgPids;
         lock (_gate)
         {
-            pids = _throttled.ToArray();
+            ecoPids = _throttled.ToArray();
+            bgPids = _backgrounded.ToArray();
             _throttled.Clear();
+            _backgrounded.Clear();
         }
 
-        foreach (var pid in pids)
+        foreach (var pid in bgPids)
+            _background?.TrySet(pid, false);
+
+        foreach (var pid in ecoPids)
             await _actuator.SetEcoQosAsync(pid, false, ct).ConfigureAwait(false);
     }
 }

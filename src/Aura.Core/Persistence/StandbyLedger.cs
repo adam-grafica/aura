@@ -113,6 +113,16 @@ public sealed class StandbyLedger
         return null;
     }
 
+    /// <summary>
+    /// Un "reanudado" solo se reporta si el hueco es de verdad una ausencia. Los huecos cortos son
+    /// reinicios del daemon (instalación, actualización, caída), no una suspensión, y anotarlos
+    /// como consumo en espera ensucia el diario con cifras falsas.
+    /// </summary>
+    public static readonly TimeSpan ResumeReportThreshold = TimeSpan.FromMinutes(10);
+
+    public static bool ShouldReport(StandbyDrain? drain)
+        => drain is not null && drain.Asleep >= ResumeReportThreshold;
+
     public static StandbyDrain? ComputeDrain(StandbyRecord previous, StandbyRecord current)
     {
         var asleep = current.At - previous.At;

@@ -87,6 +87,35 @@ public class GovernorTests
     }
 
     [Fact]
+    public async Task SustainedPressure_ReachesEcoCoordinator()
+    {
+        var (gov, clock, sensor, _, eco) = Build(ac: false);
+        sensor.Snapshot = FakeSensor.Make(ac: false, queueLength: 9);
+
+        await gov.TickAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await gov.TickAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(4));
+        await gov.TickAsync(default);
+
+        Assert.Equal(FluidityLevel.Critical, gov.Fluidity);
+        Assert.True(eco.LastPressure);
+    }
+
+    [Fact]
+    public async Task NoPressureData_KeepsEcoCalm()
+    {
+        var (gov, clock, sensor, _, eco) = Build(ac: false);
+        sensor.Snapshot = FakeSensor.Make(ac: false);
+
+        await gov.TickAsync(default);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await gov.TickAsync(default);
+
+        Assert.Equal(FluidityLevel.Calm, gov.Fluidity);
+        Assert.False(eco.LastPressure);
+    }
+    [Fact]
     public async Task DcSingleTickSpike_DoesNotEnterPerformance()
     {
         var (gov, clock, sensor, _, _) = Build(ac: false);

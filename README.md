@@ -8,7 +8,9 @@ Estado actual: **v0 (núcleo medible)**. El panel WPF llega en v1; el autoarranq
 
 - **Enchufado:** overlay *Max Performance*, brillo de AC, sin límites artificiales.
 - **Desenchufado:** *Better Battery-life* por defecto y ráfagas de rendimiento cuando la app en primer plano lo necesita.
-- **Fondo domesticado:** EcoQoS solo a una lista curada (OneDrive, Spotify, Teams, actualizadores…). Chrome, Zed, VS Code y Explorer nunca se limitan.
+- **Fondo domesticado:** EcoQoS solo a una lista curada (OneDrive, Spotify, Teams, actualizadores…). Chrome, Zed, VS Code, terminales y Traycer nunca se limitan.
+- **Domesticador v2 (fluidez):** si la cola de CPU o el tiempo en DPC suben, Aura amplía EcoQoS a todo el fondo y aplica el modo de fondo de Windows a la lista curada. Al volver la calma se suelta solo. Si no tiene datos, no limita.
+- **Reglas por app:** `ProcessRules` en `config.json` permite fijar `eco`, `normal` o `nunca` por patrón (glob), con prioridad por orden.
 - **Modern Standby:** hiberna a los 20 min en batería, para cortar el drenaje en mochila.
 - **Brillo manual:** si cambias el brillo con Fn, Aura cede el control 30 min y lo registra.
 - **Reconciliación:** si Windows u otro programa cambia el overlay, Aura lo corrige tras 30 s de gracia.
@@ -17,10 +19,11 @@ Estado actual: **v0 (núcleo medible)**. El panel WPF llega en v1; el autoarranq
 ## Comandos
 
 ~~~powershell
-aura status [--json]
+aura status [--json]   # incluye cola de CPU, DPC y nivel de fluidez
 aura apply [--dry-run]
 aura daemon [--dry-run]
 aura bench cpu|disk|battery|compare [--label X]
+aura bench fluidity [--workers N] [--seconds S] [--json]   # latencia y vatios con carga alterna
 aura install [--dry-run]
 aura uninstall [--dry-run]
 aura restore [--dry-run]
@@ -58,7 +61,7 @@ Detiene la tarea, restaura el snapshot, elimina la tarea y la carpeta. Si el pla
 ~~~
 src/Aura.Core/          dominio, sensores, actuadores, gobernador, snapshot, benchmarks
 src/Aura.Cli/           comandos y daemon
-tests/Aura.Core.Tests/  45 pruebas unitarias (gobernador, snapshot, EcoQoS, benchmarks, tarea)
+tests/Aura.Core.Tests/  116 pruebas unitarias (gobernador, fluidez, reglas, snapshot, EcoQoS, benchmarks, tarea)
 scripts/                publish / install / uninstall
 docs/                   spec, plan y reportes
 ~~~
@@ -66,7 +69,7 @@ docs/                   spec, plan y reportes
 ## Limitaciones conocidas (v0)
 
 - Sin panel gráfico todavía (v1).
-- El sensor térmico ACPI no está expuesto en este equipo; la guarda térmica queda inactiva hasta v1 (PDH).
+- El sensor térmico ACPI no está expuesto en este equipo; se usa PDH `Throttle Reasons` en segundo plano (muestra cada 5 min).
 - La medición de batería requiere desenchufar y no suspender.
 - Multi-usuario y cambio rápido de sesión no soportados.
 - Binario sin firmar: SmartScreen puede avisar.

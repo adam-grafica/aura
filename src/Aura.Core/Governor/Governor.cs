@@ -1,3 +1,5 @@
+using Aura.Core.Sensors;
+
 namespace Aura.Core.Governance;
 
 /// <summary>Máquina de estados que decide el perfil de energía en cada tick.</summary>
@@ -13,6 +15,7 @@ public sealed class Governor
     private readonly IClock _clock;
     private readonly IJournal _journal;
     private readonly IEcoQosCoordinator _eco;
+    private readonly FluidityGuard _fluidity;
 
     private AuraMode _mode = AuraMode.Auto;
     private bool _forceApply = true;
@@ -32,6 +35,8 @@ public sealed class Governor
     private DateTimeOffset _lastBrightnessChange = DateTimeOffset.MinValue;
     private DateTimeOffset? _brightnessManualUntil;
 
+    private FluidityLevel _lastFluidityLevel = FluidityLevel.Calm;
+
     public Governor(AuraConfig config, ISensorSource sensors, IActuator actuator, IClock clock, IJournal journal, IEcoQosCoordinator eco)
     {
         config.Validate();
@@ -41,7 +46,11 @@ public sealed class Governor
         _clock = clock;
         _journal = journal;
         _eco = eco;
+        _fluidity = new FluidityGuard(config.ToFluidityThresholds());
     }
+
+    /// <summary>Presión actual del procesador según el FluidityGuard.</summary>
+    public FluidityLevel Fluidity => _fluidity.Level;
 
     public AuraMode Mode
     {
@@ -76,6 +85,20 @@ public sealed class Governor
         if (snapshot.BatteryPercent >= 0 && snapshot.BatteryPercent <= _config.BatteryCriticalPercent)
             HibernateRequested?.Invoke();
 
+        var level = _fluidity.Update(new SensorPressure(snapshot), now);
+        if (level != _lastFluidityLevel)
+        {
+            _lastFluidityLevel = level;
+            _journal.Write(level switch
+            {
+                FluidityLevel.Critical =>
+                    $"Fluidez: presión crítica (cola {(snapshot.CpuQueueLength ?? 0):0.0} · DPC {(snapshot.DpcPercent ?? 0):0.0} %); EcoQoS reforzado al fondo.",
+                FluidityLevel.Elevated =>
+                    $"Fluidez: presión alta (cola {(snapshot.CpuQueueLength ?? 0):0.0} · DPC {(snapshot.DpcPercent ?? 0):0.0} %); EcoQoS reforzado al fondo.",
+                _ => "Fluidez: presión normalizada; EcoQoS vuelve a la lista curada."
+            });
+        }
+
         var desired = ResolveDesired(snapshot, now);
         var demandActive = _demandUntil is DateTimeOffset demandUntil && now < demandUntil;
         var mayChange = now - _lastChange >= MinProfileInterval || demandActive;
@@ -97,7 +120,18 @@ public sealed class Governor
             && desired != PowerProfile.Performance
             && Mode != AuraMode.Performance;
 
-        await _eco.SyncAsync(ecoWanted, snapshot.ForegroundPid, ct).ConfigureAwait(false);
+        await _eco.SyncAsync(ecoWanted, snapshot.ForegroundPid, level != FluidityLevel.Calm, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Adapta el snapshot a la muestra que consume el guard (evita acoplar dominios).</summary>
+    private readonly record struct SensorPressure(SensorSnapshot Snapshot)
+    {
+        public double? QueueLength => Snapshot.CpuQueueLength;
+        public double? DpcPercent => Snapshot.DpcPercent;
+        public bool Known => Snapshot.CpuQueueLength is not null || Snapshot.DpcPercent is not null;
+
+        public static implicit operator PressureSample(SensorPressure pressure)
+            => new(pressure.QueueLength, pressure.DpcPercent);
     }
 
     private PowerProfile ResolveDesired(in SensorSnapshot snapshot, DateTimeOffset now)

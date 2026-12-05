@@ -8,6 +8,17 @@ public sealed class StandbyLedgerTests
     private static readonly DateTimeOffset Start = new(2026, 12, 3, 14, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void ShortGap_IsNotReportedAsResume()
+        => Assert.False(StandbyLedger.ShouldReport(new StandbyDrain(TimeSpan.FromMinutes(2), 1, 30)));
+
+    [Fact]
+    public void LongGap_IsReportedAsResume()
+        => Assert.True(StandbyLedger.ShouldReport(new StandbyDrain(TimeSpan.FromMinutes(30), 2, 4)));
+
+    [Fact]
+    public void NullDrain_IsNotReported()
+        => Assert.False(StandbyLedger.ShouldReport(null));
+    [Fact]
     public void ComputeDrain_ReportsPercentPerHour()
     {
         var before = new StandbyRecord(Start, PowerSource.Battery, 80, 38000);

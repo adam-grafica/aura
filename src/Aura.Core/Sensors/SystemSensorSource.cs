@@ -15,6 +15,7 @@ public sealed class SystemSensorSource : ISensorSource
     private readonly BatteryRateSensor _batteryRate = new();
     private readonly ThermalSensor _thermal = new();
     private readonly ThrottleSensor _throttle = new();
+    private readonly PressureSensor _pressure = new();
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private readonly int _cores = Math.Max(1, (int)NativeMethods.GetActiveProcessorCount(0));
 
@@ -58,6 +59,10 @@ public sealed class SystemSensorSource : ISensorSource
         _throttle.RefreshIfStale();
         var throttleReasons = _throttle.Current;
 
+        // Presion del procesador para el FluidityGuard. La cola cuesta ~2,8 ms y el DPC ~0,02 ms;
+        // la apertura cara (6 s) ya se hizo en segundo plano al primer uso.
+        var pressure = _pressure.Current;
+
         return new SensorSnapshot(
             source,
             batteryPercent,
@@ -70,7 +75,9 @@ public sealed class SystemSensorSource : ISensorSource
             brightness,
             temperature,
             throttleReasons ?? 0,
-            throttleReasons is not null);
+            throttleReasons is not null,
+            pressure.QueueLength,
+            pressure.DpcPercent);
     }
 
     private static void ReadBatteryState(ref PowerSource source, ref int batteryPercent, ref int? dischargeRateMw)

@@ -22,6 +22,9 @@ internal static class Program
         var command = args.Length == 0 ? "status" : args[0].TrimStart('-').ToLowerInvariant();
         var flags = args.Skip(1).ToArray();
 
+        // Comando interno del banco de fluidez: un proceso de carga que se apaga si el padre muere.
+        if (command == "burn") return Burn(flags);
+
         try
         {
             return command switch
@@ -31,6 +34,7 @@ internal static class Program
                 "daemon" => await DaemonAsync(flags),
                 "restore" => await RestoreAsync(flags),
                 "top" => await TopAsync(flags),
+                "probe" => await ProbeAsync(flags),
                 "standby" => await StandbyAsync(flags),
                 "bench" => await BenchAsync(flags),
                 "install" => await InstallAsync(flags),
@@ -81,6 +85,28 @@ internal static class Program
             Console.Error.WriteLine($"Aviso: no se pudo leer el historial de espera ({ex.Message}).");
         }
 
+        // Presión: se prefiere el espejo del daemon (contadores ya abiertos). Si no hay, la lectura
+        // directa suele seguir en "sin muestra" porque la cola tarda 6 s en abrirse.
+        FluidityState? published = null;
+        try { published = await new FluidityStateStore().LoadAsync(CancellationToken.None); } catch { /* sin espejo */ }
+
+        var fresh = published is not null && DateTimeOffset.Now - published.At < TimeSpan.FromMinutes(2);
+        var queueValue = fresh ? published!.QueueLength : snapshot.CpuQueueLength;
+        var dpcValue = fresh ? published!.DpcPercent : snapshot.DpcPercent;
+        var known = queueValue is not null || dpcValue is not null;
+        var fluidity = fresh && Enum.TryParse<FluidityLevel>(published!.Level, out var publishedLevel)
+            ? publishedLevel
+            : FluidityGuard.Classify(queueValue, dpcValue, LoadConfig().ToFluidityThresholds());
+
+        var levelText = !known
+            ? "sin datos"
+            : fluidity switch
+            {
+                FluidityLevel.Critical => "crítica",
+                FluidityLevel.Elevated => "alta",
+                _ => "normal"
+            };
+
         if (HasFlag(flags, "--json"))
         {
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -98,6 +124,10 @@ internal static class Program
                 throttleReasons = snapshot.ThrottleReasons,
                 throttleKnown = snapshot.ThrottleKnown,
                 thermalThrottling = snapshot.ThermalThrottling,
+                cpuQueueLength = snapshot.CpuQueueLength,
+                dpcPercent = snapshot.DpcPercent,
+                cpuQueueLengthFromDaemon = fresh ? published!.QueueLength : null,
+                fluidity = known ? fluidity.ToString() : null,
                 activePlan = activePlan.ToString(),
                 overlay = overlay?.ToString(),
                 lastStandby = lastDrain is null
@@ -123,8 +153,11 @@ internal static class Program
         Console.WriteLine($"  Brillo:       {(snapshot.BrightnessPercent >= 0 ? snapshot.BrightnessPercent + "%" : "—")}");
         Console.WriteLine($"  Temperatura:  {(snapshot.TemperatureC is double temp ? $"{temp:0.0} °C" : "no disponible")}");
         Console.WriteLine(snapshot.ThrottleKnown
-            ? $"  Throttling:   {snapshot.ThrottleReasons} (térmico: {(snapshot.ThermalThrottling ? "sí" : "no")})"
+            ? $"  Throttling:   {ThrottleReasons.Describe(snapshot.ThrottleReasons)}"
             : "  Throttling:   sin muestra (el daemon lo refresca cada 5 min)");
+
+        Console.WriteLine($"  Cola CPU:     {(queueValue is double q ? $"{q:0.0} hilos" : "sin muestra")} · DPC {(dpcValue is double d ? $"{d:0.0}%" : "—")}");
+        Console.WriteLine($"  Fluidez:      {levelText}{(fresh ? $" (daemon, hace {(DateTimeOffset.Now - published!.At).TotalSeconds:0} s)" : "")}");
         Console.WriteLine($"  Plan activo:  {activePlan}");
         Console.WriteLine($"  Overlay:      {overlay?.ToString() ?? "desconocido"}");
         Console.WriteLine(lastDrain is null
@@ -165,6 +198,9 @@ internal static class Program
         var snapshots = new JsonSnapshotStore();
         var standby = new StandbyLedger();
         var batteryLog = new BatterySampleLog();
+        var fluidityStore = new FluidityStateStore();
+        var nextFluidityPublish = DateTimeOffset.MinValue;
+        int? lastThrottle = null;
         var capacity = new BatteryCapacitySensor();
         var nextStandbyMark = DateTimeOffset.MinValue;
         var nextBatterySample = DateTimeOffset.MinValue;
@@ -199,10 +235,10 @@ internal static class Program
                 previous,
                 new StandbyRecord(resumedAt, resumed.Source, resumed.BatteryPercent, capacity.ReadRemainingCapacityMwh() ?? 0));
 
-            if (drain is not null)
+            if (StandbyLedger.ShouldReport(drain))
             {
                 journal.Write(
-                    $"Reanudado tras {drain.Asleep.TotalMinutes:0} min: {drain.Percent}% de batería ({drain.PercentPerHour:0.0} %/h en espera).");
+                    $"Reanudado tras {drain!.Asleep.TotalMinutes:0} min: {drain.Percent}% de batería ({drain.PercentPerHour:0.0} %/h en espera).");
             }
         }
 
@@ -238,6 +274,40 @@ internal static class Program
                     }
                 }
 
+                // Evidencia de limitación térmica: el sensor tarda ~12 s y se refresca cada 5 min,
+                // así que se deja escrito el valor real cuando llega y cada vez que cambia.
+                if (!dryRun)
+                {
+                    var probe = sensors.Read();
+                    var throttle = probe.ThrottleKnown ? (int?)probe.ThrottleReasons : null;
+                    if (throttle is int nowThrottle && nowThrottle != lastThrottle)
+                    {
+                        lastThrottle = nowThrottle;
+                        journal.Write(
+                            nowThrottle == 0
+                                ? "Térmica: el procesador no está limitando (0)."
+                                : $"Térmica: limitación activa ({nowThrottle}): {ThrottleReasons.Describe((uint)nowThrottle)}.");
+                    }
+                }
+
+                // Espejo de presión para la consulta de estado: el daemon ya tiene los contadores
+                // abiertos, así que publicarlos evita que cada consulta pague el calentamiento de 6 s.
+                if (!dryRun && DateTimeOffset.Now >= nextFluidityPublish)
+                {
+                    nextFluidityPublish = DateTimeOffset.Now.AddSeconds(10);
+                    try
+                    {
+                        var live = sensors.Read();
+                        await fluidityStore.SaveAsync(
+                            new FluidityState(DateTimeOffset.Now, live.CpuQueueLength, live.DpcPercent,
+                                governor.Fluidity.ToString()),
+                            cancellation.Token);
+                    }
+                    catch (Exception ex)
+                    {
+                        journal.Write($"No se pudo publicar el estado de fluidez: {ex.Message}");
+                    }
+                }
                 // Serie de batería: solo en batería, un punto por minuto. Con esto se puede
                 // separar el tramo en espera del tramo hibernado al reconstruir la ausencia.
                 if (!dryRun && DateTimeOffset.Now >= nextBatterySample)
@@ -441,6 +511,84 @@ internal static class Program
     private static int Consumed(IReadOnlyList<UsagePhase> phases) =>
         phases.Where(phase => phase.DischargeMWh > 0).Sum(phase => phase.DischargeMWh);
 
+    /// <summary>
+    /// Mide el retraso de un temporizador de 10 ms: es lo que el usuario percibe como tirón cuando
+    /// el sistema está ocupado. No cambia nada del equipo; solo observa.
+    /// </summary>
+    private static async Task<int> ProbeAsync(string[] flags)
+    {
+        var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "30", out var parsed)
+            ? Math.Clamp(parsed, 5, 600)
+            : 30;
+
+        // La cola tarda ~6 s en abrirse en este equipo; se calienta antes de medir para no
+        // atribuirle a la carga un retraso que es del propio instrumento.
+        var pressure = new PressureSensor();
+        pressure.EnsureOpen();
+        var warmup = DateTimeOffset.Now.AddSeconds(12);
+        while (DateTimeOffset.Now < warmup && pressure.Current.QueueLength is null)
+            await Task.Delay(200).ConfigureAwait(false);
+
+        var overshoots = new List<double>(seconds * 100);
+        var queues = new List<double>();
+        var dpcs = new List<double>();
+        var nextSensor = DateTimeOffset.MinValue;
+        var deadline = DateTimeOffset.Now.AddSeconds(seconds);
+
+        while (DateTimeOffset.Now < deadline)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Thread.Sleep(10);
+            watch.Stop();
+
+            overshoots.Add(Math.Max(0, watch.Elapsed.TotalMilliseconds - 10));
+
+            if (DateTimeOffset.Now >= nextSensor)
+            {
+                nextSensor = DateTimeOffset.Now.AddSeconds(1);
+                var sample = pressure.Current;
+                if (sample.QueueLength is double q) queues.Add(q);
+                if (sample.DpcPercent is double d) dpcs.Add(d);
+            }
+        }
+
+        static double Percentile(List<double> values, double p)
+        {
+            if (values.Count == 0) return 0;
+            var sorted = values.OrderBy(value => value).ToArray();
+            return sorted[Math.Min(sorted.Length - 1, (int)Math.Floor(sorted.Length * p))];
+        }
+
+        var p50 = Percentile(overshoots, 0.50);
+        var p95 = Percentile(overshoots, 0.95);
+        var p99 = Percentile(overshoots, 0.99);
+        var max = overshoots.Count == 0 ? 0 : overshoots.Max();
+        var stutters = overshoots.Count(value => value > 25);
+
+        if (HasFlag(flags, "--json"))
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                seconds,
+                samples = overshoots.Count,
+                overshootMsP50 = Math.Round(p50, 2),
+                overshootMsP95 = Math.Round(p95, 2),
+                overshootMsP99 = Math.Round(p99, 2),
+                overshootMsMax = Math.Round(max, 1),
+                stutterPercent = overshoots.Count == 0 ? 0 : Math.Round(100.0 * stutters / overshoots.Count, 2),
+                queueMean = Math.Round(queues.Count == 0 ? 0 : queues.Average(), 2),
+                queueP95 = Math.Round(Percentile(queues, 0.95), 2),
+                dpcMeanPercent = Math.Round(dpcs.Count == 0 ? 0 : dpcs.Average(), 2)
+            }, JsonOptions));
+            return 0;
+        }
+
+        Console.WriteLine($"Aura probe · {seconds} s · {overshoots.Count} muestras");
+        Console.WriteLine($"Retraso del temporizador: p50 {p50:0.00} ms · p95 {p95:0.00} ms · p99 {p99:0.00} ms · máx {max:0.0} ms");
+        Console.WriteLine($"Tirones (>25 ms): {stutters} ({100.0 * stutters / Math.Max(1, overshoots.Count):0.0} %)");
+        Console.WriteLine($"Cola media {queues.Count switch { 0 => 0, _ => queues.Average() }:0.00} · p95 {Percentile(queues, 0.95):0.00} · DPC medio {dpcs.Count switch { 0 => 0, _ => dpcs.Average() }:0.00} %");
+        return 0;
+    }
     private static async Task<int> TopAsync(string[] flags)
     {
         var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "20", out var parsed)
@@ -449,8 +597,12 @@ internal static class Program
         var asJson = HasFlag(flags, "--json");
 
         var sensor = new BackgroundLoadSensor();
+        var pressure = new PressureSensor();
+        pressure.EnsureOpen();                // ~6 s la primera vez; mientras tanto devuelve "sin muestra"
+        var rules = LoadConfig().ToRuleSet();
         var samples = new List<IReadOnlyList<ProcessLoad>>();
         var queues = new List<double>();
+        var dpcs = new List<double>();
 
         // La primera lectura de los contadores formateados suele venir en cero: se descarta.
         sensor.Read();
@@ -461,7 +613,9 @@ internal static class Program
         {
             await Task.Delay(1000).ConfigureAwait(false);
             samples.Add(sensor.Read());
-            queues.Add(sensor.ReadProcessorQueueLength());
+            var pressureNow = pressure.Current;
+            if (pressureNow.QueueLength is double queueNow) queues.Add(queueNow);
+            if (pressureNow.DpcPercent is double dpcNow) dpcs.Add(dpcNow);
         }
 
         var elapsed = DateTimeOffset.Now - startedAt;
@@ -470,7 +624,9 @@ internal static class Program
         var peak = cpuTotal.Length == 0 ? 0 : cpuTotal.Max();
         var mean = cpuTotal.Length == 0 ? 0 : cpuTotal.Average();
         var sortedQueue = queues.OrderBy(value => value).ToArray();
-        var queueP95 = sortedQueue.Length == 0 ? 0 : sortedQueue[(int)Math.Floor(sortedQueue.Length * 0.95)];
+        var queueP95 = sortedQueue.Length == 0 ? 0 : sortedQueue[Math.Min(sortedQueue.Length - 1, (int)Math.Floor(sortedQueue.Length * 0.95))];
+        var sortedDpc = dpcs.OrderBy(value => value).ToArray();
+        var dpcP95 = sortedDpc.Length == 0 ? 0 : sortedDpc[Math.Min(sortedDpc.Length - 1, (int)Math.Floor(sortedDpc.Length * 0.95))];
 
         if (asJson)
         {
@@ -481,9 +637,12 @@ internal static class Program
                 cpuMeanPercent = Math.Round(mean, 1),
                 cpuPeakPercent = Math.Round(peak, 1),
                 queueP95 = Math.Round(queueP95, 1),
+                dpcP95Percent = Math.Round(dpcP95, 1),
                 processes = aggregated.Take(20).Select(load => new
                 {
                     name = load.Name,
+                    category = CategoryOf(load.Name),
+                    rule = rules.Resolve(load.Name).ToString().ToLowerInvariant(),
                     cpuPercent = Math.Round(load.CpuPercent, 1),
                     ioMegabytesPerSecond = Math.Round(load.IoBytesPerSec / 1048576.0, 2),
                     workingSetMegabytes = (long)(load.WorkingSetBytes / 1048576)
@@ -493,16 +652,19 @@ internal static class Program
         }
 
         Console.WriteLine($"Aura top · {elapsed.TotalSeconds:0} s · {samples.Count} muestras · {Environment.ProcessorCount} núcleos");
-        Console.WriteLine($"CPU media {mean:0.0} % · pico {peak:0.0} % · cola de CPU p95 {queueP95:0.0} hilos");
+        Console.WriteLine($"CPU media {mean:0.0} % · pico {peak:0.0} % · cola de CPU p95 {queueP95:0.0} hilos · DPC p95 {dpcP95:0.0} %");
         Console.WriteLine();
 
-        var header = $"{"Proceso",-24}{"CPU %",8}{"IO MB/s",10}{"RAM MB",8}";
+        var header = $"{"Proceso",-22}{"Categoría",-14}{"Regla",-8}{"CPU %",7}{"IO MB/s",10}{"RAM MB",8}";
         Console.WriteLine(header);
 
         foreach (var load in aggregated.Take(12))
         {
-            var name = load.Name.Length > 23 ? load.Name[..23] : load.Name;
-            Console.WriteLine($"{name,-24}{load.CpuPercent,8:0.0}{load.IoBytesPerSec / 1048576.0,10:0.00}{load.WorkingSetBytes / 1048576.0,8:0}");
+            var name = load.Name.Length > 21 ? load.Name[..21] : load.Name;
+            var rule = rules.Resolve(load.Name).ToString().ToLowerInvariant();
+            Console.WriteLine(
+                $"{name,-22}{CategoryOf(load.Name),-14}{rule,-8}{load.CpuPercent,7:0.0}" +
+                $"{load.IoBytesPerSec / 1048576.0,10:0.00}{load.WorkingSetBytes / 1048576.0,8:0}");
         }
 
         Console.WriteLine();
@@ -512,6 +674,78 @@ internal static class Program
         Console.WriteLine(verdict);
 
         return 0;
+    }
+
+    /// <summary>
+    /// Comando interno del banco de fluidez: 30 ms de trabajo por cada 20 ms de descanso.
+    /// Se apaga solo si el proceso padre desaparece, para no dejar núcleos girando.
+    /// </summary>
+    private static int Burn(string[] flags)
+    {
+        var parent = int.TryParse(flags.LastOrDefault(), out var pid) ? pid : 0;
+        var parentCheck = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
+        {
+            var work = System.Diagnostics.Stopwatch.StartNew();
+            while (work.ElapsedMilliseconds < 30) { }
+            Thread.Sleep(20);
+
+            if (parentCheck.ElapsedMilliseconds > 5000)
+            {
+                parentCheck.Restart();
+                if (parent > 0)
+                {
+                    try { _ = System.Diagnostics.Process.GetProcessById(parent); }
+                    catch (ArgumentException) { return 0; }
+                }
+            }
+        }
+    }
+
+    /// <summary>Categoría legible para el informe de carga. No decide nada: solo describe.</summary>
+    private static string CategoryOf(string name)
+    {
+        var n = name.ToLowerInvariant();
+
+        if (n is "system" or "registry" or "memory compression" or "svchost" or "dwm" or "csrss"
+            or "lsass" or "services" or "wininit" or "winlogon" or "smss" or "fontdrvhost")
+            return "sistema";
+
+        if (n is "windowsterminal" or "windows terminal" or "wt" or "conhost" or "powershell" or "pwsh"
+            or "cmd" or "bash" or "wsl" or "wslhost" or "ssh" or "mintty" or "wezterm" or "alacritty")
+            return "terminal";
+
+        if (n is "zed" or "code" or "devenv" or "cursor" or "qoder" or "antigravity" or "windsurf" or "kilo")
+            return "editor";
+
+        if (n is "searchindexer" or "searchprotocolhost" or "searchfilterhost" or "compattelrunner")
+            return "indexador";
+
+        if (n.StartsWith("googleupdate") || n.StartsWith("microsoftedgeupdate")
+            || n is "usoclient" or "tiworker" or "trustedinstaller" or "wuauclt" or "setup")
+            return "actualizador";
+
+        if (n is "onedrive" or "dropbox" or "googledrivefs" or "filecoauth")
+            return "sincronización";
+
+        if (n is "spotify" or "vlc" or "wmplayer" or "video.ui" or "music.ui")
+            return "multimedia";
+
+        if (n.Contains("chrome") || n.Contains("msedge") || n.Contains("firefox") || n is "brave" or "opera")
+            return "navegador";
+
+        if (n is "msmpeng" or "nissrv" or "securityhealthservice" or "mpdefendercoreservice")
+            return "seguridad";
+
+        if (n.StartsWith("opencode") || n.StartsWith("codex") || n.StartsWith("hermes")
+            || n.StartsWith("traycer") || n.StartsWith("minimax") || n.StartsWith("agnes")
+            || n.StartsWith("kiro") || n.StartsWith("claude") || n.StartsWith("antigravity")
+            || n is "node" or "python" or "pythonw" or "ollama" or "ollama_llama_server"
+            or "docker" or "dockerd" or "bun" or "deno")
+            return "agente IA";
+
+        return "otro";
     }
     private static async Task<int> BenchAsync(string[] flags)
     {
@@ -582,6 +816,80 @@ internal static class Program
             Console.WriteLine($"Regresión: {measurement.SlopeWatts:0.00} ± {measurement.SlopeStdError:0.00} W (R² {measurement.RSquared:0.000})");
             Console.WriteLine($"Consumo medio (extremos): {measurement.Watts:0.00} W · proyección: {hours:0.0} h");
             Console.WriteLine($"Informe: {path}");
+            return 0;
+        }
+
+        if (kind == "fluidity")
+        {
+            var workers = int.TryParse(ValueOf(flags, "--workers") ?? "16", out var parsedWorkers)
+                ? Math.Clamp(parsedWorkers, 1, Environment.ProcessorCount * 3)
+                : 16;
+            var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "40", out var parsedSeconds)
+                ? Math.Clamp(parsedSeconds, 5, 120)
+                : 40;
+            var asJson = HasFlag(flags, "--json");
+
+            var sensors = new SystemSensorSource();
+            var source = sensors.Read().Source;
+            if (source != PowerSource.Battery)
+                Console.Error.WriteLine("Aviso: enchufado. Los vatios no se podrán comparar; la latencia sí.");
+
+            Console.WriteLine($"Banco de fluidez · {workers} procesos de carga · ventanas de {seconds} s · fases libres y domesticadas alternas");
+            Console.WriteLine();
+
+            var results = await FluidityBench.RunAsync(
+                workers, TimeSpan.FromSeconds(seconds),
+                line => Console.WriteLine("  " + line), CancellationToken.None);
+
+            if (asJson)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    workers,
+                    seconds,
+                    source = source.ToString(),
+                    phases = results.Select(r => new
+                    {
+                        phase = r.Phase,
+                        throttled = r.Throttled,
+                        meanW = r.MeanWatts,
+                        wattSamples = r.WattSamples,
+                        p50Ms = r.P50Ms,
+                        p95Ms = r.P95Ms,
+                        p99Ms = r.P99Ms,
+                        stutterPercent = r.StutterPercent,
+                        queueMean = r.QueueMean,
+                        queueP95 = r.QueueP95,
+                        dpcMeanPercent = r.DpcMeanPercent,
+                        loadCores = r.LoadCores,
+                        capacityWatts = r.CapacityWatts
+                    })
+                }, JsonOptions));
+                return 0;
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("W = energía integrada por capacidad restante (mWh); si no hay delta, tasa del driver.");
+            var header = $"{"Fase",-14}{"W",8}{"p50",8}{"p95",8}{"p99",8}{"tirones",9}{"cola p95",10}{"carga",8}";
+            Console.WriteLine(header);
+            foreach (var r in results)
+            {
+                Console.WriteLine(
+                    $"{r.Phase,-14}{((r.CapacityWatts ?? r.MeanWatts) is double w ? w.ToString("0.00") : "—"),8}" +
+                    $"{r.P50Ms,8:0.0}{r.P95Ms,8:0.0}{r.P99Ms,8:0.0}{r.StutterPercent,8:0.0}%{r.QueueP95,10:0.0}{r.LoadCores,8:0.0}");
+            }
+
+            var (deltaWatts, deltaP95, pairs) = FluidityBench.Compare(results);
+            Console.WriteLine();
+            if (pairs == 0)
+            {
+                Console.WriteLine("Sin parejas válidas: no hay veredicto.");
+                return 0;
+            }
+
+            Console.WriteLine($"Delta domesticado − libre ({pairs} pareja{(pairs == 1 ? "" : "s")}): " +
+                              $"{(deltaWatts is double dw ? $"{dw:+0.00;-0.00;0.00} W" : "sin vatios")} · " +
+                              $"p95 {deltaP95:+0.0;-0.0;0.0} ms");
             return 0;
         }
 
@@ -671,7 +979,7 @@ internal static class Program
         var sensors = new SystemSensorSource();
         IEcoQosCoordinator eco = dryRun
             ? new NoopEcoQosCoordinator()
-            : new EcoQosCoordinator(actuator, new ProcessCatalog());
+            : new EcoQosCoordinator(actuator, new ProcessCatalog(), config.ToRuleSet(), new BackgroundModeActuator());
 
         return (config, journal, plans, actuator, sensors, eco);
     }
@@ -813,7 +1121,7 @@ internal static class Program
 
     private sealed class NoopEcoQosCoordinator : IEcoQosCoordinator
     {
-        public Task SyncAsync(bool enable, int foregroundPid, CancellationToken ct) => Task.CompletedTask;
+        public Task SyncAsync(bool enable, int foregroundPid, bool underPressure, CancellationToken ct) => Task.CompletedTask;
         public Task ReleaseAllAsync(CancellationToken ct) => Task.CompletedTask;
     }
 }

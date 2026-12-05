@@ -72,6 +72,10 @@ internal static class NativeMethods
     internal const int ProcessPowerThrottling = 4;
     internal const uint PowerThrottlingExecutionSpeed = 0x1;
 
+    // Modo de fondo documentado: baja prioridad de CPU, memoria y E/S a la vez. Reversible.
+    internal const uint ProcessModeBackgroundBegin = 0x00100000;
+    internal const uint ProcessModeBackgroundEnd = 0x00200000;
+
     internal const byte AcLineOnline = 1;
     internal const byte BatteryPercentUnknown = 255;
 
@@ -131,6 +135,17 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll", SetLastError = true)]
     internal static extern bool SetProcessInformation(IntPtr process, int informationClass, ref PROCESS_POWER_THROTTLING_STATE information, uint informationLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool SetPriorityClass(IntPtr process, uint priorityClass);
+
+    // Resolución del temporizador del proceso: desde Windows 10 2004 afecta solo a este proceso,
+    // así que la sonda puede medir Sleep(10) sin alterar el resto del sistema.
+    [DllImport("winmm.dll", SetLastError = true)]
+    internal static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll", SetLastError = true)]
+    internal static extern uint timeEndPeriod(uint uPeriod);
 
     [DllImport("pdh.dll", CharSet = CharSet.Unicode, EntryPoint = "PdhOpenQueryW")]
     internal static extern uint PdhOpenQuery(string? dataSource, UIntPtr userData, out IntPtr query);

@@ -46,6 +46,12 @@ public interface IProcessCatalog
 
 public interface IEcoQosCoordinator
 {
-    Task SyncAsync(bool enable, int foregroundPid, CancellationToken ct);
+    Task SyncAsync(bool enable, int foregroundPid, bool underPressure, CancellationToken ct);
     Task ReleaseAllAsync(CancellationToken ct);
+}
+
+/// <summary>Modo de fondo de Windows (prioridad de CPU, memoria y E/S reducidas).</summary>
+public interface IBackgroundModeActuator
+{
+    bool TrySet(int pid, bool enabled);
 }

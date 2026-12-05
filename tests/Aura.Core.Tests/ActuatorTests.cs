@@ -65,6 +65,56 @@ public class ActuatorTests
     }
 
     [Fact]
+    public void Planner_UnderPressure_ExpandsToNormalProcesses()
+    {
+        var processes = new[]
+        {
+            new ProcessInfo(100, "chrome"),
+            new ProcessInfo(200, "spotify"),
+            new ProcessInfo(300, "consola-agente"),
+            new ProcessInfo(400, "traycer")
+        };
+
+        var calm = EcoQosPlanner.Plan(processes, 0, Array.Empty<int>(), ProcessRuleSet.Default, underPressure: false);
+        var hot = EcoQosPlanner.Plan(processes, 0, Array.Empty<int>(), ProcessRuleSet.Default, underPressure: true);
+
+        Assert.Equal(new[] { 200 }, calm.OrderBy(x => x).ToArray());
+        Assert.Equal(new[] { 200, 300 }, hot.OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
+    public void PlannerBackground_OnlyCuratedProcesses()
+    {
+        var processes = new[]
+        {
+            new ProcessInfo(100, "chrome"),
+            new ProcessInfo(200, "spotify"),
+            new ProcessInfo(300, "consola-agente"),
+            new ProcessInfo(400, "traycer")
+        };
+
+        var result = EcoQosPlanner.PlanBackground(processes, 0, Array.Empty<int>(), ProcessRuleSet.Default);
+
+        // El modo de fondo baja también la prioridad de E/S: solo para el fondo curado.
+        Assert.Equal(new[] { 200 }, result.ToArray());
+    }
+
+    [Fact]
+    public void PlannerBackground_SkipsForegroundTree()
+    {
+        var processes = new[]
+        {
+            new ProcessInfo(200, "spotify"),
+            new ProcessInfo(201, "onedrive"),
+            new ProcessInfo(300, "notepad")
+        };
+
+        // notepad es el primer plano: ni él ni su árbol se tocan.
+        var result = EcoQosPlanner.PlanBackground(processes, 300, new[] { 300 }, ProcessRuleSet.Default);
+
+        Assert.Equal(new[] { 200, 201 }, result.OrderBy(x => x).ToArray());
+    }
+    [Fact]
     public void Planner_IgnoresSystemPids()
     {
         var processes = new[] { new ProcessInfo(4, "system"), new ProcessInfo(200, "spotify") };

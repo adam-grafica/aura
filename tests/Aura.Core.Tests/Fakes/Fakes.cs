@@ -24,7 +24,9 @@ public sealed class FakeSensor : ISensorSource
         TimeSpan? idle = null,
         bool active = true,
         int foregroundPid = 100,
-        uint throttleReasons = 0)
+        uint throttleReasons = 0,
+        double? queueLength = null,
+        double? dpcPercent = null)
         => new(
             ac ? PowerSource.Ac : PowerSource.Battery,
             battery,
@@ -37,7 +39,9 @@ public sealed class FakeSensor : ISensorSource
             brightness,
             temperature,
             throttleReasons,
-            throttleReasons != 0);
+            throttleReasons != 0,
+            queueLength,
+            dpcPercent);
 }
 
 public sealed class FakeActuator : IActuator
@@ -84,11 +88,13 @@ public sealed class FakeEcoCoordinator : IEcoQosCoordinator
     public int SyncCalls { get; private set; }
     public int ReleaseCalls { get; private set; }
     public bool? LastEnable { get; private set; }
+    public bool? LastPressure { get; private set; }
 
-    public Task SyncAsync(bool enable, int foregroundPid, CancellationToken ct)
+    public Task SyncAsync(bool enable, int foregroundPid, bool underPressure, CancellationToken ct)
     {
         SyncCalls++;
         LastEnable = enable;
+        LastPressure = underPressure;
         return Task.CompletedTask;
     }
 
