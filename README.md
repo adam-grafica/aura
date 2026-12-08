@@ -18,6 +18,20 @@ Estado actual: **v0 (núcleo medible) + panel WPF en curso**. El autoarranque po
 - **Panel y bandeja:** `Aura.App` muestra batería, consumo, autonomía, fluidez y primer plano; cambia el modo (Auto / Rendimiento / Eco / Pausa) y se esconde en la bandeja. Solo habla con el daemon por un pipe local; no toca la energía por su cuenta.
 - **Rollback:** uninstall restaura plan, overlay, brillo y valores de suspensión, y elimina el plan Aura.
 
+## Instalación
+
+El paquete portable es un ZIP (se genera con `scripts\publish-portable.ps1`): `Aura-0.0.1-win-x64.zip`.
+
+1. Descomprime el ZIP en una carpeta local (no en una unidad de red).
+2. Abre PowerShell **como administrador** dentro de esa carpeta.
+3. Ejecuta `.\Aura.exe install`: eleva una vez, crea el plan **Aura Dynamic** y la tarea al logon.
+4. Para desinstalar: `.\Aura.exe uninstall` restaura plan, overlay, brillo y valores de suspensión, detiene y elimina la tarea.
+5. Opcional: `panel\Aura.App.exe` abre el panel de bandeja (solo lee el pipe del daemon).
+
+Si el ZIP incluye `aura-probe.exe`, es el oráculo de sensores Rust: lee, no modifica.
+
+Sin telemetría: logs y contabilidad viven solo en `%ProgramData%\Aura`. El binario va sin firmar; SmartScreen puede pedir confirmación.
+
 ## Comandos
 
 ~~~powershell
