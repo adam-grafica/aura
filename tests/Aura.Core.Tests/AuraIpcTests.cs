@@ -12,10 +12,11 @@ public class AuraIpcTests
     public async Task Status_RoundTripsThroughPipe()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var server = new AuraIpcServer(request => new AuraReply(true, Status: Sample()));
+        var pipeName = "Aura.Test." + Guid.NewGuid().ToString("N");
+        var server = new AuraIpcServer(request => new AuraReply(true, Status: Sample()), pipeName);
         var running = server.RunAsync(cts.Token);
 
-        using var client = new AuraIpcClient();
+        using var client = new AuraIpcClient(pipeName);
         Assert.True(await client.ConnectAsync(TimeSpan.FromSeconds(2), cts.Token));
 
         var reply = await client.RequestAsync(new AuraRequest("status"), cts.Token);
@@ -34,10 +35,11 @@ public class AuraIpcTests
     {
         var called = false;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var server = new AuraIpcServer(_ => { called = true; return new AuraReply(true); });
+        var pipeName = "Aura.Test." + Guid.NewGuid().ToString("N");
+        var server = new AuraIpcServer(_ => { called = true; return new AuraReply(true); }, pipeName);
         var running = server.RunAsync(cts.Token);
 
-        using var client = new AuraIpcClient();
+        using var client = new AuraIpcClient(pipeName);
         Assert.True(await client.ConnectAsync(TimeSpan.FromSeconds(2), cts.Token));
 
         var reply = await client.RequestAsync(new AuraRequest("shutdown"), cts.Token);

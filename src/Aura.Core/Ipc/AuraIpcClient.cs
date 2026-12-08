@@ -5,7 +5,10 @@ namespace Aura.Core.Ipc;
 /// <summary>Cliente del pipe del daemon. Reconecta cuando el daemon se reinicia.</summary>
 public sealed class AuraIpcClient : IDisposable
 {
+    private readonly string _pipeName;
     private NamedPipeClientStream? _pipe;
+
+    public AuraIpcClient(string? pipeName = null) => _pipeName = pipeName ?? AuraIpc.PipeName;
     private StreamReader? _reader;
     private StreamWriter? _writer;
 
@@ -15,7 +18,7 @@ public sealed class AuraIpcClient : IDisposable
     {
         Dispose();
 
-        var pipe = new NamedPipeClientStream(".", AuraIpc.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linked.CancelAfter(timeout);
 

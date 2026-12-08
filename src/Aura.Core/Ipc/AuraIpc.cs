@@ -1,4 +1,7 @@
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using Aura.Core.Interop;
 using System.Text.Json;
 
 namespace Aura.Core.Ipc;
@@ -84,8 +87,13 @@ public static class AuraIpc
 public sealed class AuraIpcServer
 {
     private readonly Func<AuraRequest, AuraReply> _handler;
+    private readonly string _pipeName;
 
-    public AuraIpcServer(Func<AuraRequest, AuraReply> handler) => _handler = handler;
+    public AuraIpcServer(Func<AuraRequest, AuraReply> handler, string? pipeName = null)
+    {
+        _handler = handler;
+        _pipeName = pipeName ?? AuraIpc.PipeName;
+    }
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -94,12 +102,7 @@ public sealed class AuraIpcServer
             NamedPipeServerStream? server = null;
             try
             {
-                server = new NamedPipeServerStream(
-                    AuraIpc.PipeName,
-                    PipeDirection.InOut,
-                    maxNumberOfServerInstances: 1,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
+                server = CreateServer(_pipeName);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 await ServeAsync(server, ct).ConfigureAwait(false);
@@ -112,10 +115,84 @@ public sealed class AuraIpcServer
             {
                 // El cliente se fue a mitad de escritura: se acepta el siguiente.
             }
+            catch (Exception ex)
+            {
+                // Nunca dejar el pipe muerto en silencio: se anota y se reintenta.
+                try
+                {
+                    var dir = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Aura", "logs");
+                    Directory.CreateDirectory(dir);
+                    File.AppendAllText(Path.Combine(dir, "ipc.log"),
+                        $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}  {ex.GetType().Name}: {ex.Message}{Environment.NewLine}");
+                }
+                catch (Exception) { }
+
+                await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            }
             finally
             {
                 server?.Dispose();
             }
+        }
+    }
+
+
+    /// <summary>
+    /// Crea el pipe con DACL explícita. El daemon corre elevado (integridad alta) y el panel no:
+    /// la etiqueta de integridad media permite que el panel escriba. Si el proceso no puede
+    /// aplicar la etiqueta (por ejemplo, en pruebas sin elevar), se crea solo con la DACL.
+    /// </summary>
+    public static NamedPipeServerStream CreateServer(string? pipeName = null)
+    {
+        var name = pipeName ?? AuraIpc.PipeName;
+        try
+        {
+            return Create(name, BuildSecurity(withLabel: true));
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException || (ex is IOException io && (io.HResult & 0xFFFF) == 1314))
+        {
+            // Sin SeSecurityPrivilege (procesos sin elevar) se crea solo con la DACL.
+            return Create(name, BuildSecurity(withLabel: false));
+        }
+    }
+
+    private static NamedPipeServerStream Create(string name, PipeSecurity security) =>
+        NamedPipeServerStreamAcl.Create(
+            name,
+            PipeDirection.InOut,
+            maxNumberOfServerInstances: 1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,
+            inBufferSize: 0,
+            outBufferSize: 0,
+            pipeSecurity: security);
+
+    private static PipeSecurity BuildSecurity(bool withLabel)
+    {
+        var security = new PipeSecurity();
+        var user = WindowsIdentity.GetCurrent().User;
+        if (user is not null)
+            security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Allow));
+
+        if (!withLabel) return security;
+
+        try
+        {
+            PrivilegeEnabler.Enable("SeSecurityPrivilege");
+            var dacl = security.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            var labeled = new PipeSecurity();
+            labeled.SetSecurityDescriptorSddlForm(
+                dacl + "(S:(ML;;NW;;;ME))",
+                AccessControlSections.Access | AccessControlSections.Audit);
+            return labeled;
+        }
+        catch (Exception)
+        {
+            return security;
         }
     }
 

@@ -1,4 +1,4 @@
-﻿using System.Security.Principal;
+using System.Security.Principal;
 using System.Text.Json;
 using Aura.Cli.Logging;
 using Aura.Core;
@@ -41,6 +41,7 @@ internal static class Program
                 "install" => await InstallAsync(flags),
                 "uninstall" => await UninstallAsync(flags),
                 "config" => Config(flags),
+                "pipe-test" => PipeTest(),
                 "version" or "--version" => PrintVersion(),
                 _ => Unknown(command)
             };
@@ -1116,9 +1117,24 @@ internal static class Program
         return 0;
     }
 
+    private static int PipeTest()
+    {
+        try
+        {
+            using var server = AuraIpcServer.CreateServer();
+            Console.WriteLine("pipe creado ok: " + AuraIpc.PipeName);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(ex.GetType().FullName + ": " + ex.Message);
+            return 1;
+        }
+    }
+
     private static int PrintVersion()
     {
-        Console.WriteLine("Aura v0.1.0 · núcleo medible");
+        Console.WriteLine("Aura 0.0.1 · agente de fluidez y energía");
         return 0;
     }
 
