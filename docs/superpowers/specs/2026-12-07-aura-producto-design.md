@@ -113,7 +113,7 @@ Sin LLM: reglas explícitas, percentiles y A/B. Cuatro piezas y tres reglas de c
 
 **Configuración en caliente.** `config.json` se relee en cada reconciliación (60 s) comparando fecha de modificación, sin reiniciar el daemon. Un cambio adoptado entra en vigor en ≤ 60 s y queda en el log con el valor anterior.
 
-**Precedencia.** `efectivo = derivado del hardware → overrides de config.json → adopciones del laboratorio`. Cada clave recuerda su origen (`derived`, `config`, `lab`, `manual`). Si el usuario edita una clave a mano, queda `manual` y el laboratorio no la pisa. Una re-detección invalida solo las claves `derived`/`lab` que dependan del perfil, y lo registra.
+**Precedencia.** `efectivo = derivado del hardware → adopciones del laboratorio → config.json del usuario`. Cada clave recuerda su origen (`derived`, `lab`, `config`). Lo que el usuario escribe a mano gana siempre y el laboratorio no lo pisa. Una re-detección invalida solo las claves `derived`/`lab` que dependan del perfil, y lo registra.
 
 **a) Telemetría estructurada.** Dos flujos en `%ProgramData%\Aura\telemetry\`:
 
@@ -165,6 +165,19 @@ El fallo del 5 de diciembre (daemon colgado 47 h, tarea "en ejecución", cero CP
 - El pipe acepta una lista cerrada de comandos (`status`, `mode`) y se crea con ACL para el usuario interactivo y administradores.
 - No se leen documentos ni historiales. La telemetría son contadores del sistema.
 - La 1.1 con clave OpenAI-compatible exportará solo agregados (percentiles, conteos, perfil), nunca nombres de procesos ni rutas, y será opt-in explícito.
+
+## 7.7 Inteligencia sin LLM
+
+Seis mecanismos deterministas, explicables y medibles. Ninguno usa red ni modelos.
+
+1. **Escenario de uso.** Clasifica la sesión con señales baratas (proceso en primer plano, sesión de audio activa, pantalla completa, reparto de CPU): `videollamada`, `compilación`, `navegación`, `multimedia`, `inactivo`, `desconocido`. Cada escenario decide qué se protege y qué se domestica, y `status` lo muestra con su razón.
+2. **Presupuesto de energía en batería.** En vez de EPP fijo, un lazo apunta a un presupuesto (por defecto 10,5 W) y ajusta EPP/overlay en escalones midiendo los vatios reales. Si tras tres pasos no lo cumple, se rinde, lo registra y no insiste.
+3. **Palanca más barata primero.** Para el objetivo de latencia (p95 del primer plano < 8 ms) se prueba en orden: ampliar EcoQoS al fondo → modo background a la lista curada → prioridad del primer plano. Se queda en la primera que cumple; las siguientes no se aplican.
+4. **Muestreo adaptativo.** Telemetría cada 60 s en calma y cada 5 s durante un evento de presión, con tope de 2 minutos por evento. Captura el pico sin pagar el coste todo el día.
+5. **Calibración del ruido.** Cada A/B mide su propio suelo de ruido y exige una mejora mayor que dos desviaciones; si no hay separación, repite hasta tres veces y, si sigue sin haberla, descarta la propuesta.
+6. **Detección de conflicto.** Si el overlay o el plan cambian sin que Aura los cambie, se registra como "ajuste ajeno", se reconcilia una vez y se avisa en `status`; no se pelea con el otro programa.
+
+Presupuesto común: todo esto debe caber en < 1 % de CPU media y < 0,5 % de la energía diaria, medido en F2.
 
 ## 8. Fases y criterios de aceptación
 
