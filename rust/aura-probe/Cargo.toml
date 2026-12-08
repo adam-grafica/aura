@@ -1,0 +1,33 @@
+[package]
+name = "aura-probe"
+version = "0.1.0"
+edition = "2024"
+description = "Esqueleto de sensores del daemon Aura en Rust (solo medidas)"
+publish = false
+
+[dependencies]
+# API oficial de Windows (proyección generada desde win32metadata).
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_IO",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+# Sin serde/serde_json: el JSON se escribe a mano (esquema fijo, ~40 campos).
+# Justificación medida en docs/reports/2026-12-08-rust-probe.md.
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
