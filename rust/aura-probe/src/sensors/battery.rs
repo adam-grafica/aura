@@ -7,12 +7,10 @@
 
 use std::mem::size_of;
 
-use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
-    SetupDiGetDeviceInterfaceDetailW, SP_DEVICE_INTERFACE_DATA,
-    SP_DEVICE_INTERFACE_DETAIL_DATA_W, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
-    GUID_DEVCLASS_BATTERY,
+    DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, GUID_DEVCLASS_BATTERY, SP_DEVICE_INTERFACE_DATA,
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces,
+    SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
 };
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::{
@@ -21,10 +19,11 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Power::{
-    BatteryInformation, CallNtPowerInformation, GetSystemPowerStatus, SystemBatteryState,
-    BATTERY_INFORMATION, BATTERY_QUERY_INFORMATION, IOCTL_BATTERY_QUERY_INFORMATION,
-    IOCTL_BATTERY_QUERY_TAG, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
+    BATTERY_INFORMATION, BATTERY_QUERY_INFORMATION, BatteryInformation, CallNtPowerInformation,
+    GetSystemPowerStatus, IOCTL_BATTERY_QUERY_INFORMATION, IOCTL_BATTERY_QUERY_TAG,
+    SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS, SystemBatteryState,
 };
+use windows::core::PCWSTR;
 
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -65,7 +64,8 @@ pub fn design_capacity_mwh() -> Option<u32> {
             }
 
             let mut required = 0u32;
-            let _ = SetupDiGetDeviceInterfaceDetailW(hdev, &did, None, 0, Some(&mut required), None);
+            let _ =
+                SetupDiGetDeviceInterfaceDetailW(hdev, &did, None, 0, Some(&mut required), None);
             if required == 0 {
                 continue;
             }

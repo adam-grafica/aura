@@ -12,7 +12,7 @@ mod sensors;
 use std::io::Write;
 use std::time::Instant;
 
-use sensors::{battery, cpu, foreground, proc_stats, self_proc, Sensors};
+use sensors::{Sensors, battery, cpu, foreground, proc_stats, self_proc};
 
 fn main() {
     // Ancla de medida interna: desde la primera instrucción de main hasta el JSON.
@@ -66,12 +66,15 @@ fn write_line(line: &str) {
 
 fn parse_iters(args: &[String]) -> usize {
     for (i, a) in args.iter().enumerate() {
-        if a == "--iters" {
-            if let Some(v) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
-                return v.clamp(1, 10_000);
-            }
+        if a == "--iters"
+            && let Some(v) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok())
+        {
+            return v.clamp(1, 10_000);
         }
-        if let Some(v) = a.strip_prefix("--iters=").and_then(|v| v.parse::<usize>().ok()) {
+        if let Some(v) = a
+            .strip_prefix("--iters=")
+            .and_then(|v| v.parse::<usize>().ok())
+        {
             return v.clamp(1, 10_000);
         }
     }

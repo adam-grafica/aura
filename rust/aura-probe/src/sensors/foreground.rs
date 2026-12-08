@@ -3,13 +3,12 @@
 
 use std::mem::size_of;
 
-use windows::core::PWSTR;
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::core::PWSTR;
 
 #[derive(Default, Clone)]
 pub struct Foreground {
@@ -40,7 +39,12 @@ pub fn read() -> Foreground {
 
         let mut buf = [0u16; 1024];
         let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size);
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        );
         let _ = CloseHandle(handle);
         if ok.is_err() {
             return fg;
@@ -55,10 +59,7 @@ pub fn read() -> Foreground {
             return fg;
         }
         let full = String::from_utf16_lossy(&buf[..used]);
-        let exe = full
-            .rsplit(['\\', '/'])
-            .next()
-            .map(|s| s.to_string());
+        let exe = full.rsplit(['\\', '/']).next().map(|s| s.to_string());
         fg.path = Some(full);
         fg.exe = exe;
     }

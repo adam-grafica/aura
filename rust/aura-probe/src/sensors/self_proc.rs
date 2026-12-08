@@ -28,8 +28,12 @@ pub fn read() -> SelfProc {
             cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
             ..Default::default()
         };
-        if GetProcessMemoryInfo(handle, &mut counters, size_of::<PROCESS_MEMORY_COUNTERS>() as u32)
-            .is_ok()
+        if GetProcessMemoryInfo(
+            handle,
+            &mut counters,
+            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .is_ok()
         {
             me.rss_bytes = Some(counters.WorkingSetSize);
             me.peak_rss_bytes = Some(counters.PeakWorkingSetSize);

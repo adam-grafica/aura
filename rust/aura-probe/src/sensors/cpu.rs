@@ -33,15 +33,16 @@ pub fn cpu() -> CpuInfo {
     // RelationProcessorCore: un registro por núcleo físico (con flag SMT).
     let mut buf = vec![0u64; 4096]; // 32 KB, alineado a 8
     let mut len: u32 = (buf.len() * 8) as u32;
-    let ptr = buf.as_mut_ptr() as *mut windows::Win32::System::SystemInformation::SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
-    let status = unsafe {
-        GetLogicalProcessorInformationEx(RelationProcessorCore, Some(ptr), &mut len)
-    };
+    let ptr = buf.as_mut_ptr()
+        as *mut windows::Win32::System::SystemInformation::SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+    let status =
+        unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, Some(ptr), &mut len) };
     if status.is_ok() {
         let mut offset = 0usize;
         let mut cores = 0u32;
         let base = ptr as *const u8;
-        while offset + size_of::<LOGICAL_PROCESSOR_RELATIONSHIP>() + size_of::<u32>() <= len as usize
+        while offset + size_of::<LOGICAL_PROCESSOR_RELATIONSHIP>() + size_of::<u32>()
+            <= len as usize
         {
             let entry = unsafe { &*(base.add(offset) as *const SYSTEM_HEADER) };
             let size = entry.size as usize;

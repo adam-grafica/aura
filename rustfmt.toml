@@ -1,0 +1,2 @@
+edition = "2024"
+# Se deja el ancho y los saltos de línea por defecto para no reescribir archivos enteros.
