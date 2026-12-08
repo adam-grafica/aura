@@ -78,6 +78,12 @@ public sealed class Governor
     public bool BrightnessIsManual => _brightnessManualUntil is not null && _clock.Now < _brightnessManualUntil;
     public int? LastBrightnessApplied => _lastAppliedBrightness;
 
+    /// <summary>
+    /// Todo lo que el gobernador decidió en el último tick. Lo consume el corpus de paridad:
+    /// sin esto la decisión habría que deducirla de los efectos, que es frágil.
+    /// </summary>
+    public GovernorDecision LastDecision { get; private set; } = GovernorDecision.Initial;
+
     public event Action? HibernateRequested;
 
     public async Task TickAsync(CancellationToken ct)
@@ -98,11 +104,24 @@ public sealed class Governor
                 }
             }
             await _eco.ReleaseAllAsync(ct).ConfigureAwait(false);
+
+            LastDecision = new GovernorDecision(
+                Mode,
+                CurrentProfile,
+                CurrentProfile,
+                _fluidity.Level,
+                null,
+                false,
+                BrightnessIsManual,
+                new EcoQosDecision(false, false, snapshot.ForegroundPid),
+                new BoostDecision(false, BoostLevel()),
+                false,
+                LastReason);
             return;
         }
 
-        if (snapshot.BatteryPercent >= 0 && snapshot.BatteryPercent <= _config.BatteryCriticalPercent)
-            HibernateRequested?.Invoke();
+        var hibernate = snapshot.BatteryPercent >= 0 && snapshot.BatteryPercent <= _config.BatteryCriticalPercent;
+        if (hibernate) HibernateRequested?.Invoke();
 
         var level = _fluidity.Update(new SensorPressure(snapshot), now);
         if (level != _lastFluidityLevel)
@@ -131,16 +150,50 @@ public sealed class Governor
             LastReason = "histéresis";
         }
 
-        await UpdateBrightnessAsync(snapshot, now, ct).ConfigureAwait(false);
+        var brightness = await UpdateBrightnessAsync(snapshot, now, ct).ConfigureAwait(false);
         await ReconcileAsync(desired, now, ct).ConfigureAwait(false);
 
         var ecoWanted = _config.EnableEcoQos
             && snapshot.Source == PowerSource.Battery
             && desired != PowerProfile.Performance
             && Mode != AuraMode.Performance;
+        var underPressure = level != FluidityLevel.Calm;
+        var boost = ResolveBoost(snapshot);
 
-        await _eco.SyncAsync(ecoWanted, snapshot.ForegroundPid, level != FluidityLevel.Calm, ct).ConfigureAwait(false);
-        UpdateForegroundBoost(snapshot);
+        await _eco.SyncAsync(ecoWanted, snapshot.ForegroundPid, underPressure, ct).ConfigureAwait(false);
+        UpdateForegroundBoost(snapshot, boost);
+
+        LastDecision = new GovernorDecision(
+            Mode,
+            CurrentProfile,
+            desired,
+            level,
+            brightness.Target,
+            brightness.Applied,
+            brightness.Manual,
+            new EcoQosDecision(ecoWanted, underPressure, snapshot.ForegroundPid),
+            boost,
+            hibernate,
+            LastReason);
+    }
+
+    /// <summary>Nivel configurado para el primer plano; solo se usa si hay algo que elevar.</summary>
+    private ForegroundBoostLevel BoostLevel() =>
+        _config.ForegroundBoost == "high" ? ForegroundBoostLevel.High : ForegroundBoostLevel.AboveNormal;
+
+    /// <summary>
+    /// Calculo puro de la clase de prioridad del primer plano. Vive aparte del actuador para que
+    /// el corpus pueda grabar la intencion sin tocar ninguna prioridad del sistema.
+    /// </summary>
+    private BoostDecision ResolveBoost(in SensorSnapshot snapshot)
+    {
+        var wanted = _config.ForegroundBoost != "off"
+            && snapshot.Source == PowerSource.Ac
+            && snapshot.UserActive
+            && snapshot.ForegroundPid > 0
+            && (Mode == AuraMode.Auto || Mode == AuraMode.Performance);
+
+        return new BoostDecision(wanted, BoostLevel());
     }
 
     /// <summary>
@@ -148,17 +201,11 @@ public sealed class Governor
     /// corriente alterna y en modo automatico o rendimiento. Al soltarlo se restaura su clase
     /// original; nunca se baja la prioridad de nada.
     /// </summary>
-    private void UpdateForegroundBoost(in SensorSnapshot snapshot)
+    private void UpdateForegroundBoost(in SensorSnapshot snapshot, BoostDecision decision)
     {
         if (_boost is null) return;
 
-        var wanted = _config.ForegroundBoost != "off"
-            && snapshot.Source == PowerSource.Ac
-            && snapshot.UserActive
-            && snapshot.ForegroundPid > 0
-            && (Mode == AuraMode.Auto || Mode == AuraMode.Performance);
-
-        if (!wanted)
+        if (!decision.Wanted)
         {
             _boost.Release();
             if (_boostedPid != 0)
@@ -171,8 +218,7 @@ public sealed class Governor
 
         if (snapshot.ForegroundPid == _boostedPid) return;
 
-        var level = _config.ForegroundBoost == "high" ? ForegroundBoostLevel.High : ForegroundBoostLevel.AboveNormal;
-        if (_boost.Hold(snapshot.ForegroundPid, level))
+        if (_boost.Hold(snapshot.ForegroundPid, decision.Level))
         {
             _boostedPid = snapshot.ForegroundPid;
             _journal.Write($"Primer plano priorizado ({_config.ForegroundBoost}, PID {snapshot.ForegroundPid}).");
@@ -278,7 +324,10 @@ public sealed class Governor
         _journal.Write($"Overlay {profile} ({LastReason}).");
     }
 
-    private async Task UpdateBrightnessAsync(SensorSnapshot snapshot, DateTimeOffset now, CancellationToken ct)
+    /// <summary>Resultado del brillo en un tick: objetivo, si se aplicó y si Aura cedió el control.</summary>
+    private readonly record struct BrightnessOutcome(int? Target, bool Applied, bool Manual);
+
+    private async Task<BrightnessOutcome> UpdateBrightnessAsync(SensorSnapshot snapshot, DateTimeOffset now, CancellationToken ct)
     {
         var current = snapshot.BrightnessPercent;
 
@@ -297,10 +346,10 @@ public sealed class Governor
         {
             _brightnessManualUntil = now + TimeSpan.FromMinutes(30);
             _journal.Write($"Brillo manual detectado ({current}%); Aura cede el control 30 min.");
-            return;
+            return new BrightnessOutcome(null, false, true);
         }
 
-        if (BrightnessIsManual) return;
+        if (BrightnessIsManual) return new BrightnessOutcome(null, false, true);
 
         var target = Mode switch
         {
@@ -316,12 +365,13 @@ public sealed class Governor
             target = Math.Min(target, _config.IdleDimBrightness);
         }
 
-        if (_lastAppliedBrightness == target) return;
+        if (_lastAppliedBrightness == target) return new BrightnessOutcome(target, false, false);
 
         await _actuator.SetBrightnessAsync(target, ct).ConfigureAwait(false);
         _lastAppliedBrightness = target;
         _lastBrightnessChange = now;
         _journal.Write($"Brillo a {target}%.");
+        return new BrightnessOutcome(target, true, false);
     }
 
     private async Task ReconcileAsync(PowerProfile desired, DateTimeOffset now, CancellationToken ct)

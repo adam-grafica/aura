@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Security.Principal;
 using System.Text.Json;
 using Aura.Cli.Logging;
 using Aura.Core;
 using Aura.Core.Actuators;
+using Aura.Core.Corpus;
 using Aura.Core.Bench;
 using Aura.Core.EcoQos;
 using Aura.Core.Governance;
@@ -38,6 +40,7 @@ internal static class Program
                 "probe" => await ProbeAsync(flags),
                 "standby" => await StandbyAsync(flags),
                 "bench" => await BenchAsync(flags),
+                "corpus" => await CorpusAsync(flags),
                 "install" => await InstallAsync(flags),
                 "uninstall" => await UninstallAsync(flags),
                 "config" => Config(flags),
@@ -1132,9 +1135,116 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// Corpus de paridad. <c>--seconds N --out ruta</c> graba sensores + decisión con DryRun
+    /// (nunca aplica, no toma mutex ni abre el pipe). <c>--from ruta --verify</c> recalcula las
+    /// decisiones con los sensores y el reloj grabados y compara campo a campo.
+    /// </summary>
+    private static async Task<int> CorpusAsync(string[] flags)
+    {
+        var from = ValueOf(flags, "--from");
+        if (from is not null)
+        {
+            if (!HasFlag(flags, "--verify")) return Usage("corpus --from <ruta> --verify");
+
+            var verification = await CorpusVerifier.VerifyAsync(from);
+            if (HasFlag(flags, "--json"))
+                Console.WriteLine(JsonSerializer.Serialize(verification, JsonOptions));
+            else
+                PrintVerification(verification);
+
+            return verification.Passed ? 0 : 1;
+        }
+
+        var outPath = ValueOf(flags, "--out");
+        if (outPath is null) return Usage("corpus --seconds <n> --out <ruta> | corpus --from <ruta> --verify");
+
+        var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "600", out var parsedSeconds)
+            ? Math.Clamp(parsedSeconds, 1, 7200)
+            : 600;
+        var hz = int.TryParse(ValueOf(flags, "--hz") ?? "1", out var parsedHz)
+            ? Math.Clamp(parsedHz, 1, 10)
+            : 1;
+
+        var config = LoadConfig();
+        var recorder = new CorpusRecorder(config, new SystemSensorSource(), new SystemClock(), ProductInfo.Name, ProductInfo.Version);
+
+        using var cancellation = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        };
+
+        Console.WriteLine($"Aura corpus · {seconds} s a {hz} Hz · DryRun (no se aplica nada al sistema)");
+        var report = await recorder.RunAsync(outPath, seconds, hz, cancellation.Token);
+        PrintRun(report);
+        return 0;
+    }
+
+    private static void PrintRun(CorpusRunReport report)
+    {
+        var sources = report.Sources.Count == 0
+            ? "sin muestras"
+            : string.Join(" · ", report.Sources.Select(entry => $"{entry.Value} en {entry.Key}"));
+
+        Console.WriteLine($"  muestras:  {report.Samples}");
+        Console.WriteLine($"  fuente:    {sources}");
+        Console.WriteLine($"  archivo:   {report.Path} ({CorpusFormat.Format(report.Bytes / 1024.0)} KB)");
+        Console.WriteLine($"  sha256:    {report.Sha256}");
+        Console.WriteLine(
+            $"  coste:     {CorpusFormat.Format(report.CpuSeconds)} s de CPU en " +
+            $"{CorpusFormat.Format(report.WallSeconds)} s de reloj → " +
+            $"{CorpusFormat.Format(report.CpuPercentOfCore)} % de un núcleo · " +
+            $"{CorpusFormat.Format(report.CpuPercentOfMachine)} % del equipo " +
+            $"({report.ActiveProcessors} hilos)");
+        var breakdown = report.Breakdown;
+        var phases = breakdown.SensorSeconds + breakdown.ContextSeconds + breakdown.TickSeconds + breakdown.OtherSeconds;
+        Console.WriteLine(
+            $"  desglose:  sensores {CorpusFormat.Format(breakdown.SensorSeconds)} s · " +
+            $"contexto {CorpusFormat.Format(breakdown.ContextSeconds)} s · " +
+            $"decisión {CorpusFormat.Format(breakdown.TickSeconds)} s · " +
+            $"bucle y segundo plano {CorpusFormat.Format(breakdown.OtherSeconds)} s · " +
+            $"arranque {CorpusFormat.Format(Math.Max(0, report.CpuSeconds - phases))} s");
+        Console.WriteLine(
+            $"  por muestra: {CorpusFormat.Format(report.CpuSeconds * 1000.0 / Math.Max(1, report.Samples))} ms de CPU " +
+            $"({CorpusFormat.Format(breakdown.SensorSeconds * 1000.0 / Math.Max(1, report.Samples))} ms de sensores, " +
+            $"{CorpusFormat.Format(report.WallSeconds * 1000.0 / Math.Max(1, report.Samples))} ms de reloj)");
+        Console.WriteLine("  cambios en el sistema: ninguno (DryRunActuator, sin mutex y sin pipe)");
+    }
+
+    private static void PrintVerification(CorpusVerification verification)
+    {
+        Console.WriteLine($"Aura corpus verify · {verification.Path}");
+        Console.WriteLine(
+            $"  versión {verification.Version} · {verification.Samples} muestras · config {verification.ConfigHash}" +
+            (verification.ConfigIntact ? " (íntegra)" : " (NO coincide con la configuración incrustada)"));
+        Console.WriteLine($"  campos comparados: {verification.FieldsCompared} · desaciertos: {verification.TotalMismatches}");
+
+        foreach (var field in verification.Fields)
+            Console.WriteLine(
+                $"    {field.Field,-20} {field.Compared - field.Mismatches,6}/{field.Compared,-6} " +
+                (field.Mismatches == 0 ? "ok" : $"{field.Mismatches} desaciertos"));
+
+        if (verification.FirstMismatch is CorpusMismatch mismatch)
+        {
+            Console.WriteLine();
+            Console.WriteLine(
+                $"  PRIMER DESACIERTO · muestra {mismatch.Index} · " +
+                mismatch.At.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture));
+            Console.WriteLine($"    {mismatch.Field}: grabado='{mismatch.Expected}' recalculado='{mismatch.Actual}'");
+            return;
+        }
+
+        Console.WriteLine();
+        Console.WriteLine(verification.ConfigIntact
+            ? "  Sin desaciertos: la decisión es función pura de sensores + reloj."
+            : "  Sin desaciertos de decisión, pero la configuración incrustada no coincide con su hash.");
+    }
+
     private static int PrintVersion()
     {
-        Console.WriteLine("Aura 0.0.1 · agente de fluidez y energía");
+        Console.WriteLine($"{ProductInfo.Name} {ProductInfo.Version} · {ProductInfo.Description}");
         return 0;
     }
 
@@ -1288,7 +1398,7 @@ internal static class Program
     private static int Unknown(string command)
     {
         Console.Error.WriteLine($"Comando desconocido: {command}");
-        return Usage("status|top|standby|apply|daemon|restore|bench|install|uninstall|config");
+        return Usage("status|top|standby|apply|daemon|restore|bench|corpus|install|uninstall|config");
     }
 
     private sealed class NoopEcoQosCoordinator : IEcoQosCoordinator
