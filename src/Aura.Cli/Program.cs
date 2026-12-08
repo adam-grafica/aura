@@ -45,6 +45,7 @@ internal static class Program
                 "uninstall" => await UninstallAsync(flags),
                 "config" => Config(flags),
                 "pipe-test" => PipeTest(),
+                "selftest" => await SelfTestAsync(flags),   // interno: coste del bucle sin tocar el sistema
                 "version" or "--version" => PrintVersion(),
                 _ => Unknown(command)
             };
@@ -666,6 +667,124 @@ internal static class Program
         Console.WriteLine($"Cola media {queues.Count switch { 0 => 0, _ => queues.Average() }:0.00} · p95 {Percentile(queues, 0.95):0.00} · DPC medio {dpcs.Count switch { 0 => 0, _ => dpcs.Average() }:0.00} %");
         return 0;
     }
+    /// <summary>
+    /// Comando interno de medida: ejecuta el bucle de decisión del gobernador a 1 Hz con el
+    /// actuador de pruebas, sin mutex, sin pipe y sin tocar el sistema. Emite una sola línea JSON
+    /// con el coste del tick, el RSS pico y la CPU consumida. Sirve para comparar JIT y AOT con
+    /// el mismo protocolo mientras el daemon real sigue funcionando.
+    /// </summary>
+    private static async Task<int> SelfTestAsync(string[] flags)
+    {
+        var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "15", out var parsed)
+            ? Math.Clamp(parsed, 5, 120)
+            : 15;
+
+        // Sin leer config.json: la medida debe cargar lo mismo en JIT y en AOT.
+        var config = new AuraConfig();
+        var sensors = new TimedSensorSource(new SystemSensorSource());
+        var governor = new Governor(
+            config, sensors, new DryRunActuator(), new SystemClock(), new NullJournal(),
+            new NoopEcoQosCoordinator());
+
+        var process = System.Diagnostics.Process.GetCurrentProcess();
+
+        // Primer tick descartado: abre los contadores PDH y calienta las consultas WMI, igual que
+        // el arranque del daemon. Se informa aparte como coste en frío.
+        var warmupWatch = System.Diagnostics.Stopwatch.StartNew();
+        await governor.TickAsync(CancellationToken.None);
+        warmupWatch.Stop();
+
+        var ticks = new List<double>(seconds);
+        var reads = new List<double>(seconds);
+        var decisions = new List<double>(seconds);
+        var cpuStart = process.TotalProcessorTime;
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+
+        for (var i = 0; i < seconds; i++)
+        {
+            var tickWatch = System.Diagnostics.Stopwatch.StartNew();
+            await governor.TickAsync(CancellationToken.None);
+            tickWatch.Stop();
+
+            var tickMs = tickWatch.Elapsed.TotalMilliseconds;
+            ticks.Add(tickMs);
+            reads.Add(sensors.LastReadMs);
+            decisions.Add(Math.Max(0, tickMs - sensors.LastReadMs));
+
+            // 1 Hz sin acumular deriva: el objetivo es el siguiente múltiplo de segundo.
+            var wait = (i + 1) * 1000.0 - elapsed.Elapsed.TotalMilliseconds;
+            if (wait > 1) await Task.Delay(TimeSpan.FromMilliseconds(wait));
+        }
+
+        elapsed.Stop();
+        var cpuUsed = process.TotalProcessorTime - cpuStart;
+        process.Refresh();
+
+        static double Percentile(List<double> values, double p)
+        {
+            if (values.Count == 0) return 0;
+            var sorted = values.OrderBy(value => value).ToArray();
+            return sorted[Math.Min(sorted.Length - 1, (int)Math.Floor(sorted.Length * p))];
+        }
+
+        var elapsedMs = Math.Max(1.0, elapsed.Elapsed.TotalMilliseconds);
+
+        // Utf8JsonWriter no usa reflexión: funciona igual bajo JIT y bajo NativeAOT.
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("command", "selftest");
+            writer.WriteNumber("seconds", seconds);
+            writer.WriteNumber("iterations", ticks.Count);
+            writer.WriteNumber("warmupMs", Math.Round(warmupWatch.Elapsed.TotalMilliseconds, 2));
+            writer.WriteNumber("tickMsP50", Math.Round(Percentile(ticks, 0.50), 3));
+            writer.WriteNumber("tickMsP95", Math.Round(Percentile(ticks, 0.95), 3));
+            writer.WriteNumber("tickMsMax", Math.Round(ticks.Count == 0 ? 0 : ticks.Max(), 3));
+            writer.WriteNumber("sensorReadMsP50", Math.Round(Percentile(reads, 0.50), 3));
+            writer.WriteNumber("sensorReadMsP95", Math.Round(Percentile(reads, 0.95), 3));
+            writer.WriteNumber("decisionMsP50", Math.Round(Percentile(decisions, 0.50), 3));
+            writer.WriteNumber("decisionMsP95", Math.Round(Percentile(decisions, 0.95), 3));
+            writer.WriteNumber("rssPeakMb", Math.Round(process.PeakWorkingSet64 / 1048576.0, 2));
+            writer.WriteNumber("rssCurrentMb", Math.Round(process.WorkingSet64 / 1048576.0, 2));
+            writer.WriteNumber("privateMb", Math.Round(process.PrivateMemorySize64 / 1048576.0, 2));
+            writer.WriteNumber("gcHeapMb", Math.Round(GC.GetTotalMemory(false) / 1048576.0, 2));
+            writer.WriteNumber("cpuMs", Math.Round(cpuUsed.TotalMilliseconds, 1));
+            writer.WriteNumber("cpuPercentOneCore", Math.Round(100.0 * cpuUsed.TotalMilliseconds / elapsedMs, 2));
+            writer.WriteNumber("elapsedMs", Math.Round(elapsedMs, 1));
+            writer.WriteNumber("cores", Environment.ProcessorCount);
+            writer.WriteString("finalProfile", governor.CurrentProfile.ToString());
+            writer.WriteEndObject();
+        }
+
+        Console.WriteLine(System.Text.Encoding.UTF8.GetString(buffer.ToArray()));
+        return 0;
+    }
+
+    /// <summary>Envuelve la fuente real y anota cuánto tarda cada lectura de sensores.</summary>
+    private sealed class TimedSensorSource : ISensorSource
+    {
+        private readonly ISensorSource _inner;
+
+        public TimedSensorSource(ISensorSource inner) => _inner = inner;
+
+        public double LastReadMs { get; private set; }
+
+        public SensorSnapshot Read()
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                return _inner.Read();
+            }
+            finally
+            {
+                watch.Stop();
+                LastReadMs = watch.Elapsed.TotalMilliseconds;
+            }
+        }
+    }
+
     private static async Task<int> TopAsync(string[] flags)
     {
         var seconds = int.TryParse(ValueOf(flags, "--seconds") ?? "20", out var parsed)
