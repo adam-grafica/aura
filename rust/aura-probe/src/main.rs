@@ -2,7 +2,8 @@
 //!
 //! - `probe` emite una línea con el bloque `sensors` del oráculo .NET.
 //! - `stream` emite una línea por tick, con marca de tiempo, para el arnés de paridad.
-//! - `bench` mide el coste de cada sensor por separado y el de la lectura completa.
+//! - `bench` mide el coste de cada sensor por separado, el de la lectura completa y,
+//!   con `--decision`, el del tick del gobernador.
 //! - `version` informa la cadena de compilación.
 
 #![forbid(unsafe_code)]
@@ -10,6 +11,8 @@
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aura_probe::corpus::Config;
+use aura_probe::engine::governor::Governor;
 use aura_probe::sensors::{SensorReader, battery, brightness, cpu, foreground, proc_stats};
 
 fn main() {
@@ -21,12 +24,14 @@ fn main() {
         "probe" | "--probe" => probe(&args, t0),
         "bench" => bench(&args),
         "stream" => stream(&args),
+        "replay" => replay(&args),
         "version" | "--version" | "-V" => version(),
         other => {
             eprintln!("subcomando desconocido: {other}");
             eprintln!(
-                "uso: aura-probe [probe [--no-design] [--wait-ms N] | bench [--iters N] | \
-                 stream [--hz N] [--seconds N] [--wait-ms N] | version]"
+                "uso: aura-probe [probe [--no-design] [--wait-ms N] | bench [--iters N] [--decision] | \
+                 stream [--hz N] [--seconds N] [--wait-ms N] | replay --corpus <ruta> [--json] \
+                 | version]"
             );
             2
         }
@@ -148,7 +153,75 @@ fn version() -> i32 {
     0
 }
 
+fn replay(args: &[String]) -> i32 {
+    let mut corpus_path: Option<&str> = None;
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--corpus" | "-c" if i + 1 < args.len() => {
+                corpus_path = Some(args[i + 1].as_str());
+                i += 1;
+            }
+            "--json" => as_json = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let Some(path) = corpus_path else {
+        eprintln!("falta --corpus <ruta>");
+        return 2;
+    };
+
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("no se pudo leer {path}: {e}");
+            return 2;
+        }
+    };
+
+    let replay = match aura_probe::engine::replay::replay_text(&text) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error al leer el corpus: {e}");
+            return 2;
+        }
+    };
+
+    if as_json {
+        println!("{}", replay.to_json());
+    } else {
+        println!(
+            "replay de {path}: {} muestras, {} desaciertos.",
+            replay.samples, replay.total_mismatches
+        );
+        for field in &replay.fields {
+            println!(
+                "  {:<22} {} / {} desaciertos",
+                field.field, field.mismatches, field.compared
+            );
+        }
+        match &replay.first_mismatch {
+            Some(m) => {
+                println!(
+                    "primer desacierto en la muestra {} ({}) — esperado {:?}, obtiene {:?}",
+                    m.index, m.field, m.expected, m.actual
+                );
+            }
+            None => println!("paridad completa: el replay reproduce el corpus."),
+        }
+    }
+
+    i32::from(!replay.passed())
+}
+
 fn bench(args: &[String]) -> i32 {
+    if has_flag(args, "--decision") {
+        return bench_decision(args);
+    }
+
     let iters = parse_iters(args);
 
     let mut reader = SensorReader::new();
@@ -214,6 +287,44 @@ fn bench(args: &[String]) -> i32 {
         stats(&read_brightness),
         stats(&read_pressure),
         stats(&read_thermal),
+    ));
+
+    0
+}
+
+/// Mide el coste del tick de decisión sobre sensores reales fijos.
+///
+/// Es el bucle que el daemon corre cada 2 s y el que la puerta P4 limita a p95
+/// ≤ 50 µs. Se calienta antes de medir y el reloj avanza 2 s por tick para que
+/// histéresis, dwells y reconciliación se comporten como en producción.
+fn bench_decision(args: &[String]) -> i32 {
+    let iters = value_of(args, "--iters")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(100_000, |v| v.clamp(1, 10_000_000));
+
+    let mut reader = SensorReader::new();
+    reader.warmup();
+    let snapshot = reader.read();
+
+    let mut governor = Governor::new(Config::default());
+    let mut at_ns: i128 = 0;
+
+    for _ in 0..1_000 {
+        std::hint::black_box(governor.tick(&snapshot, at_ns));
+        at_ns += 2_000_000_000;
+    }
+
+    let mut values = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let t = Instant::now();
+        std::hint::black_box(governor.tick(&snapshot, at_ns));
+        values.push(micros(t));
+        at_ns += 2_000_000_000;
+    }
+
+    write_line(&format!(
+        "{{\"iters\":{iters},\"decisionUs\":{}}}",
+        stats(&values)
     ));
 
     0
