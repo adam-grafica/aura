@@ -2,8 +2,17 @@
 name = "aura-probe"
 version = "0.1.0"
 edition = "2024"
-description = "Esqueleto de sensores del daemon Aura en Rust (solo medidas)"
+rust-version = "1.85"
+description = "Sensores del daemon Aura en Rust (solo medidas, sin escrituras)"
 publish = false
+
+[lib]
+name = "aura_probe"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aura-probe"
+path = "src/main.rs"
 
 [dependencies]
 # API oficial de Windows (proyección generada desde win32metadata).
@@ -15,15 +24,42 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Power",
     "Win32_System_Threading",
     "Win32_System_ProcessStatus",
-    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_SystemInformation",
+    "Win32_System_Performance",
+    "Win32_System_Com",
+    "Win32_System_Rpc",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
     "Win32_System_IO",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
-# Sin serde/serde_json: el JSON se escribe a mano (esquema fijo, ~40 campos).
-# Justificación medida en docs/reports/2026-12-08-rust-probe.md.
+# Sin serde/serde_json: el JSON se escribe a mano (esquema fijo). Medido: serde añade
+# ~38 KB de binario y ~0,5 MB de pico sin aportar nada a un objeto de 16 campos.
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+# Los grupos van con prioridad -1 para que las excepciones de abajo manden.
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Excepciones justificadas, no por comodidad:
+cast_precision_loss = "allow"        # contadores u64 -> f64 pierden precisión muy por encima de lo relevante
+cast_possible_truncation = "allow"   # porcentajes 0..100 y recuentos acotados
+cast_sign_loss = "allow"             # tras comprobar el rango
+must_use_candidate = "allow"         # se documenta con #[must_use] donde importa
+missing_errors_doc = "allow"         # las funciones devuelven Option, no Result
+module_name_repetitions = "allow"    # sensors::cpu::CpuInfo se lee mejor que Cpu
+similar_names = "allow"              # idle/kernel/user son los nombres de la API
+ptr_as_ptr = "allow"                 # los casts entre punteros son la firma real de Win32
+ref_as_ptr = "allow"                 # Win32 pide *mut T y en Rust eso se obtiene de &mut T
+borrow_as_ptr = "allow"              # pasar &mut T como *mut T es el contrato de la API
+cast_ptr_alignment = "allow"         # buffers de bytes que la API rellena; la alineación la fija ella
 
 [profile.release]
 opt-level = 3
@@ -31,3 +67,11 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[[bench]]
+name = "sensors"
+harness = false
+
+[dev-dependencies]
+criterion = "0.7.0"
+proptest = "1.11.0"

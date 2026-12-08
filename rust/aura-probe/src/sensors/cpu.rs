@@ -1,8 +1,9 @@
-//! CPU/RAM: GetLogicalProcessorInformationEx, GlobalMemoryStatusEx,
-//! GetLastInputInfo + GetTickCount64.
+//! CPU/RAM: `GetLogicalProcessorInformationEx`, `GlobalMemoryStatusEx`,
+//! `GetLastInputInfo` + `GetTickCount64`.
 
 use std::mem::size_of;
 
+use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, GetTickCount64, GlobalMemoryStatusEx,
     LOGICAL_PROCESSOR_RELATIONSHIP, MEMORYSTATUSEX, RelationProcessorCore,
@@ -62,7 +63,7 @@ pub fn cpu() -> CpuInfo {
     info
 }
 
-/// Cabecera común de SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.
+/// Cabecera común de `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX`.
 #[repr(C)]
 struct SYSTEM_HEADER {
     relationship: i32,
@@ -78,6 +79,29 @@ pub fn ram_total() -> Option<u64> {
     Some(ms.ullTotalPhys)
 }
 
+/// Contadores de CPU del equipo, para calcular el uso entre dos muestras.
+#[must_use]
+pub fn system_times() -> Option<crate::sensors::cpu_usage::CpuTimes> {
+    use windows::Win32::System::Threading::GetSystemTimes;
+
+    let mut idle = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+
+    // SAFETY: los tres punteros apuntan a locales inicializadas.
+    unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
+
+    Some(crate::sensors::cpu_usage::CpuTimes {
+        idle: to_u64(idle),
+        kernel: to_u64(kernel),
+        user: to_u64(user),
+    })
+}
+
+fn to_u64(time: FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
 /// Segundos desde la última entrada del usuario.
 pub fn idle_seconds() -> Option<f64> {
     let mut lii = LASTINPUTINFO {
@@ -90,6 +114,6 @@ pub fn idle_seconds() -> Option<f64> {
     }
     let now = unsafe { GetTickCount64() };
     // dwTime es el tick de 32 bits truncado: se compara en aritmética de 32 bits.
-    let idle_ms = (now as u32).wrapping_sub(lii.dwTime) as u64;
+    let idle_ms = u64::from((now as u32).wrapping_sub(lii.dwTime));
     Some(idle_ms as f64 / 1000.0)
 }

@@ -1,59 +1,36 @@
-//! aura-probe: esqueleto mínimo de sensores del futuro daemon en Rust.
+//! aura-probe: CLI delgado sobre la librería de sensores.
 //!
-//! Solo APIs de consulta de Windows: sin escrituras, sin servicios, sin elevación.
-//! Subcomandos:
-//!   probe [--json]  -> una línea JSON con la foto del sistema
-//!   bench [--iters N] -> coste de la lectura completa de sensores
-//!   version         -> versión y cadena de compilación
-
-mod json;
-mod sensors;
+//! - `probe` emite una línea con el bloque `sensors` del oráculo .NET.
+//! - `stream` emite una línea por tick, con marca de tiempo, para el arnés de paridad.
+//! - `bench` mide el coste de cada sensor por separado y el de la lectura completa.
+//! - `version` informa la cadena de compilación.
 
 use std::io::Write;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sensors::{Sensors, battery, cpu, foreground, proc_stats, self_proc};
+use aura_probe::sensors::{SensorReader, battery, brightness, cpu, foreground, proc_stats};
 
 fn main() {
-    // Ancla de medida interna: desde la primera instrucción de main hasta el JSON.
     let t0 = Instant::now();
-
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = args.first().map(String::as_str).unwrap_or("probe");
+    let command = args.first().map_or("probe", String::as_str);
 
-    match cmd {
-        "probe" | "--probe" => {
-            // --no-design omite la consulta estática de capacidad de diseño
-            // (SetupAPI + IOCTL) para separar su coste del resto de sensores.
-            let no_design = args.iter().any(|a| a == "--no-design");
-            let design = if no_design {
-                None
-            } else {
-                battery::design_capacity_mwh()
-            };
-            let s = Sensors::collect(design);
-            let internal_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            let line = s.to_json(internal_ms);
-            write_line(&line);
-        }
-        "bench" => {
-            let iters = parse_iters(&args);
-            let out = bench(iters);
-            write_line(&out);
-        }
-        "version" | "--version" | "-V" => {
-            write_line(&format!(
-                "{{\"name\":\"aura-probe\",\"version\":\"{}\",\"target\":\"{}\"}}",
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::ARCH
-            ));
-        }
+    let code = match command {
+        "probe" | "--probe" => probe(&args, t0),
+        "bench" => bench(&args),
+        "stream" => stream(&args),
+        "version" | "--version" | "-V" => version(),
         other => {
             eprintln!("subcomando desconocido: {other}");
-            eprintln!("uso: aura-probe [probe [--no-design]|bench [--iters N]|version]");
-            std::process::exit(2);
+            eprintln!(
+                "uso: aura-probe [probe [--no-design] [--wait-ms N] | bench [--iters N] | \
+                 stream [--hz N] [--seconds N] [--wait-ms N] | version]"
+            );
+            2
         }
-    }
+    };
+
+    std::process::exit(code);
 }
 
 /// Escribe una única línea y vacía el buffer antes de salir.
@@ -64,116 +41,236 @@ fn write_line(line: &str) {
     let _ = out.flush();
 }
 
+fn probe(args: &[String], t0: Instant) -> i32 {
+    let wait_ms = value_of(args, "--wait-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(30_000);
+
+    let mut reader = if has_flag(args, "--no-design") {
+        SensorReader::without_design()
+    } else {
+        SensorReader::new()
+    };
+
+    reader.warmup();
+
+    let waited = if wait_ms == 0 {
+        Duration::ZERO
+    } else {
+        reader.wait_ready(Duration::from_millis(wait_ms))
+    };
+
+    let snapshot = reader.read();
+    let (hardware, ram) = reader.hardware();
+    let internal = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let line = format!(
+        "{{\"sensors\":{},\"probe\":{{\"internalMs\":{},\"waitedMs\":{},\"physicalCores\":{},\
+         \"logicalProcessors\":{},\"ramTotalBytes\":{}}}}}",
+        snapshot.to_json(),
+        round3(internal),
+        round3(waited.as_secs_f64() * 1000.0),
+        opt_number(hardware.physical.map(u64::from)),
+        opt_number(hardware.logical.map(u64::from)),
+        opt_number(ram),
+    );
+
+    write_line(&line);
+    0
+}
+
+/// Emite una muestra por tick en JSONL, con marca de tiempo en milisegundos desde la época.
+///
+/// Es el lado Rust del arnés de paridad: la misma cadencia que el grabador del oráculo, para
+/// que las dos series se puedan emparejar por tiempo. La cadencia usa instantes absolutos, así
+/// que el coste de leer los sensores no arrastra el siguiente tick.
+fn stream(args: &[String]) -> i32 {
+    let hz = value_of(args, "--hz")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(1)
+        .clamp(1, 50);
+    let seconds = value_of(args, "--seconds")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+        .clamp(1, 3_600);
+    let wait_ms = value_of(args, "--wait-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(30_000);
+
+    let mut reader = SensorReader::new();
+    reader.warmup();
+    if wait_ms > 0 {
+        reader.wait_ready(Duration::from_millis(wait_ms));
+    }
+
+    let interval = Duration::from_millis(1_000 / hz);
+    let start = Instant::now();
+    let ticks = seconds * hz;
+
+    for index in 0..ticks {
+        let snapshot = reader.read();
+        write_line(&format!(
+            "{{\"v\":1,\"kind\":\"sample\",\"i\":{},\"atMs\":{},\"sensors\":{}}}",
+            index,
+            epoch_ms(),
+            snapshot.to_json(),
+        ));
+
+        // Instante absoluto del siguiente tick: la deriva de la lectura no se acumula.
+        let next = start + interval * u32::try_from(index + 1).unwrap_or(u32::MAX);
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        }
+    }
+
+    0
+}
+
+/// Milisegundos desde la época Unix. El reloj del sistema es la única fuente de tiempo común
+/// entre este proceso y el grabador .NET.
+fn epoch_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis())
+}
+
+fn version() -> i32 {
+    write_line(&format!(
+        "{{\"name\":\"aura-probe\",\"version\":\"{}\",\"target\":\"{}\"}}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH
+    ));
+    0
+}
+
+fn bench(args: &[String]) -> i32 {
+    let iters = parse_iters(args);
+
+    let mut reader = SensorReader::new();
+    reader.warmup();
+
+    // Calentamiento: saca el coste de primer acceso (páginas, DLLs, caché de contadores).
+    for _ in 0..5 {
+        std::hint::black_box(reader.read());
+    }
+
+    let mut full = Vec::with_capacity(iters);
+    let mut read_cpu = Vec::with_capacity(iters);
+    let mut read_foreground = Vec::with_capacity(iters);
+    let mut read_processes = Vec::with_capacity(iters);
+    let mut read_battery = Vec::with_capacity(iters);
+    let mut read_brightness = Vec::with_capacity(iters);
+    let mut read_pressure = Vec::with_capacity(iters);
+    let mut read_thermal = Vec::with_capacity(iters);
+
+    for _ in 0..iters {
+        let t = Instant::now();
+        std::hint::black_box(reader.read());
+        full.push(micros(t));
+
+        let t = Instant::now();
+        std::hint::black_box(cpu::system_times());
+        read_cpu.push(micros(t));
+
+        let t = Instant::now();
+        std::hint::black_box(foreground::read());
+        read_foreground.push(micros(t));
+
+        let t = Instant::now();
+        std::hint::black_box(proc_stats::process_count());
+        read_processes.push(micros(t));
+
+        let t = Instant::now();
+        std::hint::black_box(battery::read());
+        read_battery.push(micros(t));
+
+        let t = Instant::now();
+        std::hint::black_box(brightness::read());
+        read_brightness.push(micros(t));
+
+        let t = Instant::now();
+        std::hint::black_box(reader.pressure_sample());
+        read_pressure.push(micros(t));
+
+        let t = Instant::now();
+        std::hint::black_box(reader.thermal_sample());
+        read_thermal.push(micros(t));
+    }
+
+    write_line(&format!(
+        "{{\"iters\":{iters},\"us\":{{\"full\":{},\"cpu\":{},\"foreground\":{},\
+         \"processCount\":{},\"battery\":{},\"brightness\":{},\"pressureCached\":{},\
+         \"thermalCached\":{}}}}}",
+        stats(&full),
+        stats(&read_cpu),
+        stats(&read_foreground),
+        stats(&read_processes),
+        stats(&read_battery),
+        stats(&read_brightness),
+        stats(&read_pressure),
+        stats(&read_thermal),
+    ));
+
+    0
+}
+
+fn stats(values: &[f64]) -> String {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+
+    let average = if sorted.is_empty() {
+        0.0
+    } else {
+        sorted.iter().sum::<f64>() / sorted.len() as f64
+    };
+    let p95 = percentile(&sorted, 0.95);
+
+    format!("{{\"avg\":{},\"p95\":{}}}", round3(average), round3(p95))
+}
+
+fn percentile(sorted: &[f64], fraction: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let index = ((sorted.len() as f64 - 1.0) * fraction).round() as usize;
+    sorted[index.min(sorted.len() - 1)]
+}
+
+fn micros(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1_000_000.0
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+fn opt_number(value: Option<u64>) -> String {
+    value.map_or_else(|| "null".to_string(), |v| v.to_string())
+}
+
 fn parse_iters(args: &[String]) -> usize {
-    for (i, a) in args.iter().enumerate() {
-        if a == "--iters"
-            && let Some(v) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok())
-        {
-            return v.clamp(1, 10_000);
-        }
-        if let Some(v) = a
-            .strip_prefix("--iters=")
-            .and_then(|v| v.parse::<usize>().ok())
-        {
-            return v.clamp(1, 10_000);
-        }
+    if let Some(value) = value_of(args, "--iters").and_then(|v| v.parse::<usize>().ok()) {
+        return value.clamp(1, 10_000);
     }
     50
 }
 
-/// Mide el coste de cada sensor por separado y el de la lectura completa.
-fn bench(iters: usize) -> String {
-    let design = battery::design_capacity_mwh();
-
-    // Calentamiento: saca el coste de primer acceso (páginas, DLLs, caché).
-    for _ in 0..5 {
-        std::hint::black_box(Sensors::collect(design));
-    }
-
-    let mut total = Vec::with_capacity(iters);
-    let mut b_bat = Vec::with_capacity(iters);
-    let mut b_fg = Vec::with_capacity(iters);
-    let mut b_idle = Vec::with_capacity(iters);
-    let mut b_proc = Vec::with_capacity(iters);
-    let mut b_proc_enum = Vec::with_capacity(iters);
-    let mut b_cpu = Vec::with_capacity(iters);
-    let mut b_self = Vec::with_capacity(iters);
-
-    for _ in 0..iters {
-        let t = Instant::now();
-        std::hint::black_box(battery::read());
-        b_bat.push(micros(t));
-
-        let t = Instant::now();
-        std::hint::black_box(foreground::read());
-        b_fg.push(micros(t));
-
-        let t = Instant::now();
-        std::hint::black_box(cpu::idle_seconds());
-        b_idle.push(micros(t));
-
-        let t = Instant::now();
-        std::hint::black_box(proc_stats::process_count());
-        b_proc.push(micros(t));
-
-        let t = Instant::now();
-        std::hint::black_box(proc_stats::process_count_enum());
-        b_proc_enum.push(micros(t));
-
-        let t = Instant::now();
-        std::hint::black_box(cpu::hardware());
-        b_cpu.push(micros(t));
-
-        let t = Instant::now();
-        std::hint::black_box(self_proc::read());
-        b_self.push(micros(t));
-
-        let t = Instant::now();
-        std::hint::black_box(Sensors::collect(design));
-        total.push(micros(t));
-    }
-
-    let mut s = String::from("{\"schema\":1,\"bench\":{");
-    s.push_str(&format!("\"iters\":{iters},"));
-    s.push_str("\"total_us\":");
-    s.push_str(&stats_json(&total));
-    for (name, v) in [
-        ("battery", &b_bat),
-        ("foreground", &b_fg),
-        ("idle", &b_idle),
-        ("process_count", &b_proc),
-        ("process_count_enum", &b_proc_enum),
-        ("cpu_ram", &b_cpu),
-        ("self_proc", &b_self),
-    ] {
-        s.push_str(&format!(",\"{name}_us\":"));
-        s.push_str(&stats_json(v));
-    }
-    s.push_str("}}");
-    s
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
 }
 
-fn micros(t: Instant) -> f64 {
-    t.elapsed().as_secs_f64() * 1_000_000.0
-}
-
-/// min / mediana / p95 / media en microsegundos.
-fn stats_json(v: &[f64]) -> String {
-    let mut sorted = v.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = sorted.len();
-    let min = sorted[0];
-    let max = sorted[n - 1];
-    let median = if n % 2 == 1 {
-        sorted[n / 2]
-    } else {
-        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
-    };
-    let idx = (((n as f64 - 1.0) * 0.95).round() as usize).min(n - 1);
-    let p95 = sorted[idx];
-    let mean = sorted.iter().sum::<f64>() / n as f64;
-    format!(
-        "{{\"min\":{:.3},\"median\":{:.3},\"p95\":{:.3},\"mean\":{:.3},\"max\":{:.3}}}",
-        min, median, p95, mean, max
-    )
+fn value_of<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    for (i, arg) in args.iter().enumerate() {
+        if arg == name {
+            return args.get(i + 1).map(String::as_str);
+        }
+        if let Some(rest) = arg.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            return Some(rest);
+        }
+    }
+    None
 }

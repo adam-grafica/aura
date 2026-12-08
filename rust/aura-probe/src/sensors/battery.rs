@@ -1,8 +1,8 @@
-//! Batería: GetSystemPowerStatus + CallNtPowerInformation.
+//! Batería: `GetSystemPowerStatus` + `CallNtPowerInformation` + WMI para la tasa de descarga.
 //!
-//! SYSTEM_BATTERY_STATE expone capacidad de carga completa y restante en mWh,
+//! `SYSTEM_BATTERY_STATE` expone capacidad de carga completa y restante en mWh,
 //! pero NO la capacidad de diseño. Esa solo está disponible vía
-//! IOCTL_BATTERY_QUERY_INFORMATION (BATTERY_INFORMATION.DesignedCapacity),
+//! `IOCTL_BATTERY_QUERY_INFORMATION` (`BATTERY_INFORMATION.DesignedCapacity`),
 //! que se consulta una vez al arrancar porque es un valor estático.
 
 use std::mem::size_of;
@@ -23,7 +23,9 @@ use windows::Win32::System::Power::{
     GetSystemPowerStatus, IOCTL_BATTERY_QUERY_INFORMATION, IOCTL_BATTERY_QUERY_TAG,
     SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS, SystemBatteryState,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
+
+use crate::sensors::wmi;
 
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -39,7 +41,7 @@ pub struct BatterySample {
     pub rate_mw: Option<u32>,
 }
 
-/// Capacidad de diseño en mWh, leída una vez (SetupAPI + IOCTL, sin elevación).
+/// Capacidad de diseño en mWh, leída una vez (`SetupAPI` + `IOCTL`, sin elevación).
 pub fn design_capacity_mwh() -> Option<u32> {
     unsafe {
         let hdev = SetupDiGetClassDevsW(
@@ -182,7 +184,9 @@ pub fn read_with_design(design_mwh: Option<u32>) -> BatterySample {
         if status.0 == 0 && state.BatteryPresent != 0 {
             sample.full_charge_mwh = nonzero(state.MaxCapacity);
             sample.remaining_mwh = nonzero(state.RemainingCapacity);
-            sample.rate_mw = nonzero(state.Rate);
+            // El campo es ULONG pero el valor va con signo: negativo al descargar. Se toma el valor
+            // absoluto como hace el oráculo (Math.Abs), sin él saldría ~4,29e9.
+            sample.rate_mw = discharge_rate_mw(state.Rate);
             sample.charging = Some(state.Charging != 0);
         }
     }
@@ -192,6 +196,35 @@ pub fn read_with_design(design_mwh: Option<u32>) -> BatterySample {
 
 fn nonzero(v: u32) -> Option<u32> {
     if v == 0 { None } else { Some(v) }
+}
+
+/// Tasa de descarga en mW tal y como la publica el driver: `root\WMI: BatteryStatus`.
+///
+/// Es la misma fuente que usa el oráculo .NET (`BatteryRateSensor`), no
+/// `SYSTEM_BATTERY_STATE.Rate`: medido en este equipo, el firmware actualiza ese contador a
+/// saltos y las dos vías no coinciden en el mismo instante. Se devuelve `None` si la batería no
+/// está descargando o si el valor no es positivo, igual que el oráculo.
+#[must_use]
+pub fn wmi_discharge_rate_mw() -> Option<u32> {
+    let services = wmi::Services::open(r"ROOT\WMI")?;
+    let object = services.first(&wmi::select("DischargeRate, Discharging", "BatteryStatus"))?;
+
+    if !wmi::bool_field(&object, w!("Discharging"))? {
+        return None;
+    }
+
+    let rate = wmi::u32_field(&object, w!("DischargeRate"))?;
+    (rate > 0).then_some(rate)
+}
+
+/// Tasa de carga o descarga en mW, en valor absoluto. Cero significa "sin dato".
+fn discharge_rate_mw(raw: u32) -> Option<u32> {
+    let signed = i32::from_ne_bytes(raw.to_ne_bytes());
+    if signed == 0 {
+        None
+    } else {
+        Some(signed.unsigned_abs())
+    }
 }
 
 /// Alias usado por el bench.

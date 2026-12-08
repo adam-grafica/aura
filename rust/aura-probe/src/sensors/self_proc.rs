@@ -53,5 +53,5 @@ pub fn read() -> SelfProc {
 }
 
 fn filetime_ticks(ft: FILETIME) -> u64 {
-    ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
+    (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
 }
