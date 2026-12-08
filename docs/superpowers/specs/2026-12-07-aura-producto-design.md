@@ -179,6 +179,15 @@ Seis mecanismos deterministas, explicables y medibles. Ninguno usa red ni modelo
 
 Presupuesto común: todo esto debe caber en < 1 % de CPU media y < 0,5 % de la energía diaria, medido en F2.
 
+## 7.8 Lenguaje del motor: decisión medida (2026-12-08)
+
+Medido en este equipo con el mismo arnés (`docs/reports/2026-12-08-decision-motor-rust.md`): .NET JIT 65,2 MB / 43,3 MB RSS / +81 ms sobre el suelo de arranque; NativeAOT 8,8 MB / 18,6 MB / +30 ms, pero rompe la persistencia JSON y WMI; Rust 172 KB / 7,3 MB / +15 ms, con lectura de sensores 6,9 ms p95 frente a 224 ms p95 del .NET.
+
+**Decisión:** el motor de la 1.0 se reescribe en **Rust** (MSVC, binario único, sin runtime). El .NET queda como **oráculo** hasta demostrar paridad y como **respaldo automático** instalado en `Aura\legacy\`. El panel WPF se mantiene durante la transición porque habla el mismo pipe y el mismo `AuraStatus`; portarlo va al final.
+
+**Arquitectura obligatoria del motor nativo:** hilo de muestreo cada 2 s (PDH/ETW; Toolhelp nunca en el camino caliente, costó el 94 % de la lectura) y decisión sobre estado cacheado, para que decidir cueste decenas de µs. Se conservan `snapshot.json` y el contrato del pipe campo por campo: si no se puede restaurar el snapshot del .NET, la desinstalación deja el equipo con el plan de Aura puesto.
+
+**Puertas para cambiar el testigo:** paridad 100 % sobre el corpus congelado (600 muestras, 14 campos, 0 desaciertos) en AC y DC; 72 h en sombra con 0 divergencias; RSS ≤ 8 MB, arranque ≤ +30 ms sobre el suelo, decisión p95 ≤ 50 µs, muestreo ≤ 0,4 % de un núcleo; reversión automática tras 3 fallos en 24 h; actuadores validados con `aura rollback` en menos de un minuto.
 ## 8. Fases y criterios de aceptación
 
 | Fase | Contenido | Aceptación medible |
