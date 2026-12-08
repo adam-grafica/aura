@@ -9,6 +9,8 @@
 //! La tasa de descarga solo se consulta cuando el equipo está en batería: en corriente alterna
 //! el campo se descarta de todos modos.
 
+#![forbid(unsafe_code)]
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::Builder;
@@ -22,7 +24,9 @@ const REFRESH: Duration = Duration::from_secs(5);
 /// Lo que el hilo lento publica.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SlowSample {
+    /// Brillo del panel 0–100, o `None` si WMI no lo expone.
     pub brightness: Option<u32>,
+    /// Descarga en mW; `None` en corriente alterna o si no hay lectura.
     pub rate_mw: Option<u32>,
 }
 
@@ -41,6 +45,7 @@ impl Default for Slow {
 }
 
 impl Slow {
+    /// Sensor vacío; el hilo arranca en la primera muestra.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -88,9 +93,9 @@ fn refresher(shared: &Mutex<SlowSample>, ready: &AtomicBool) {
             rate_mw: discharge_rate(),
         };
 
-        if let Ok(mut slot) = shared.lock() {
-            *slot = sample;
-        }
+        // Un pánico en otro hilo envenena el mutex; el valor sigue siendo válido, así que se
+        // recupera en vez de dejar de publicar muestras en silencio.
+        *shared.lock().unwrap_or_else(PoisonError::into_inner) = sample;
         ready.store(true, Ordering::SeqCst);
 
         std::thread::sleep(REFRESH);

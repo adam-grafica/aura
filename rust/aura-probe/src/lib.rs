@@ -6,6 +6,8 @@
 //! - `sensors::cpu_usage` contiene la aritmética de contadores, también pura y comprobable.
 //! - los módulos de `sensors` que hablan con Win32 concentran el `unsafe`, con `// SAFETY:`.
 //!
+#![warn(missing_docs)]
+
 //! El contrato de salida es el mismo bloque `sensors` de `SensorSnapshot` del oráculo .NET:
 //! si un campo cambia de tipo o de significado, la paridad está rota.
 

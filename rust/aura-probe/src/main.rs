@@ -5,6 +5,8 @@
 //! - `bench` mide el coste de cada sensor por separado y el de la lectura completa.
 //! - `version` informa la cadena de compilación.
 
+#![forbid(unsafe_code)]
+
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -102,7 +104,7 @@ fn stream(args: &[String]) -> i32 {
     let mut reader = SensorReader::new();
     reader.warmup();
     if wait_ms > 0 {
-        reader.wait_ready(Duration::from_millis(wait_ms));
+        let _ = reader.wait_ready(Duration::from_millis(wait_ms));
     }
 
     let interval = Duration::from_millis(1_000 / hz);

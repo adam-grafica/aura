@@ -30,13 +30,17 @@ const PDH_MORE_DATA: u32 = 0x8000_07D2;
 const MIN_CELSIUS: f64 = -20.0;
 const MAX_CELSIUS: f64 = 150.0;
 
+/// Temperatura y motivos de limitación del firmware.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ThermalSample {
+    /// Temperatura de la zona térmica en grados.
     pub temperature_c: Option<f64>,
+    /// Máscara de bits de `Throttle Reasons`: cero es "sin limitación", `None` es "sin dato".
     pub throttle_reasons: Option<u32>,
 }
 
 impl ThermalSample {
+    /// Verdadero si al menos una de las dos señales tiene lectura.
     #[must_use]
     pub fn known(self) -> bool {
         self.temperature_c.is_some() || self.throttle_reasons.is_some()
@@ -57,6 +61,7 @@ impl Default for Thermal {
 }
 
 impl Thermal {
+    /// Sensor vacío; el hilo de refresco arranca en la primera muestra.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -103,9 +108,9 @@ fn refresher(shared: &Mutex<ThermalSample>) {
             sample.throttle_reasons = counter.read_first_array_value().and_then(to_reasons);
         }
 
-        if let Ok(mut slot) = shared.lock() {
-            *slot = sample;
-        }
+        // Un pánico en otro hilo envenena el mutex; el valor sigue siendo válido, así que se
+        // recupera en vez de dejar de publicar muestras en silencio.
+        *shared.lock().unwrap_or_else(PoisonError::into_inner) = sample;
 
         std::thread::sleep(REFRESH);
     }

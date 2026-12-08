@@ -41,6 +41,8 @@ impl Default for SensorReader {
 }
 
 impl SensorReader {
+    /// Lector con todos los sensores, incluida la capacidad de diseño de la batería
+    /// (una consulta de `SetupAPI` que se paga una sola vez).
     #[must_use]
     pub fn new() -> Self {
         Self::build(true)
@@ -79,12 +81,14 @@ impl SensorReader {
         self.read();
     }
 
+    /// Hardware detectado: núcleos físicos/lógicos y RAM total.
     #[must_use]
     pub fn hardware(&self) -> (cpu::CpuInfo, Option<u64>) {
         (self.hardware, self.ram_total)
     }
 
     /// Espera a que los contadores lentos publiquen su primer valor. Devuelve lo esperado.
+    #[must_use]
     pub fn wait_ready(&self, timeout: Duration) -> Duration {
         let started = Instant::now();
         while started.elapsed() < timeout {
@@ -97,6 +101,7 @@ impl SensorReader {
         started.elapsed()
     }
 
+    /// Lee los 16 campos. Recuerda los contadores para calcular los deltas de la próxima vez.
     pub fn read(&mut self) -> Sensors {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(self.last_read).as_secs_f64();

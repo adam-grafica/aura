@@ -6,20 +6,30 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetProcessTimes};
 
+/// Consumo del propio proceso, para vigilar el presupuesto del motor.
 #[derive(Default, Clone, Copy)]
 pub struct SelfProc {
+    /// PID del proceso actual.
     pub pid: Option<u32>,
+    /// Memoria residente actual en bytes.
     pub rss_bytes: Option<usize>,
+    /// Pico de memoria residente en bytes.
     pub peak_rss_bytes: Option<usize>,
+    /// Tiempo de CPU consumido (núcleo + usuario) en milisegundos.
     pub cpu_ms: Option<f64>,
 }
 
+/// Lee el consumo del proceso actual.
+#[must_use]
 pub fn read() -> SelfProc {
     let mut me = SelfProc {
+        // SAFETY: no recibe parámetros ni escribe memoria; siempre devuelve un PID válido.
         pid: Some(unsafe { GetCurrentProcessId() }),
         ..Default::default()
     };
 
+    // SAFETY: se usa el pseudo-handle del proceso actual, que no hay que cerrar, con búferes
+    // locales cuyo tamaño se pasa en cada llamada.
     unsafe {
         // Handle pseudo-handle del proceso actual: no se cierra.
         let handle = GetCurrentProcess();

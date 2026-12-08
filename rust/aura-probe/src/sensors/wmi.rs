@@ -46,6 +46,7 @@ pub struct Services {
 
 impl Services {
     /// Abre el espacio de nombres (por ejemplo `ROOT\WMI`) y fija el proxy seguro.
+    #[must_use]
     pub fn open(namespace: &str) -> Option<Self> {
         ensure_com()?;
 
@@ -85,6 +86,7 @@ impl Services {
     }
 
     /// Primer objeto que devuelve la consulta WQL, o `None` si no hay filas.
+    #[must_use]
     pub fn first(&self, query: &str) -> Option<IWbemClassObject> {
         // SAFETY: la enumeración se libera al salir y solo se toma una fila.
         unsafe {
@@ -150,6 +152,7 @@ fn ensure_com() -> Option<()> {
 }
 
 /// Lee una propiedad entera de un objeto WMI, comprobando el tipo de la VARIANT.
+#[must_use]
 pub fn u32_field(object: &IWbemClassObject, name: PCWSTR) -> Option<u32> {
     with_field(object, name, |value| {
         // SAFETY: el miembro de la unión se elige según `vt`, que es el discriminante real.
@@ -167,6 +170,7 @@ pub fn u32_field(object: &IWbemClassObject, name: PCWSTR) -> Option<u32> {
 }
 
 /// Lee una propiedad booleana (`VT_BOOL`: distinto de cero es verdadero).
+#[must_use]
 pub fn bool_field(object: &IWbemClassObject, name: PCWSTR) -> Option<bool> {
     with_field(object, name, |value| {
         // SAFETY: `vt` decide qué miembro de la unión es válido.
@@ -201,6 +205,7 @@ fn with_field<T>(
 }
 
 /// Ayuda para construir la cadena de consulta sin `format!` disperso.
+#[must_use]
 pub fn select(fields: &str, class: &str) -> String {
     let mut query = String::with_capacity(fields.len() + class.len() + 8);
     query.push_str("SELECT ");

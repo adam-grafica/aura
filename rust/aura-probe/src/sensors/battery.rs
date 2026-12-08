@@ -30,19 +30,30 @@ use crate::sensors::wmi;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 
+/// Todo lo que se puede saber de la batería en una lectura, cada dato por separado.
 #[derive(Default, Clone, Copy)]
 pub struct BatterySample {
+    /// Carga 0–100 (`None` si no hay batería o el dato es 255).
     pub percent: Option<u8>,
+    /// Enchufado a la red; `None` si `GetSystemPowerStatus` falló.
     pub ac_online: Option<bool>,
+    /// El firmware dice que está cargando.
     pub charging: Option<bool>,
+    /// Capacidad de diseño en mWh (solo se puede leer con `IOCTL`).
     pub design_mwh: Option<u32>,
+    /// Capacidad real con la batería llena, en mWh.
     pub full_charge_mwh: Option<u32>,
+    /// Carga restante en mWh.
     pub remaining_mwh: Option<u32>,
+    /// Tasa instantánea de `SYSTEM_BATTERY_STATE`, en mW y en valor absoluto.
     pub rate_mw: Option<u32>,
 }
 
 /// Capacidad de diseño en mWh, leída una vez (`SetupAPI` + `IOCTL`, sin elevación).
+#[must_use]
 pub fn design_capacity_mwh() -> Option<u32> {
+    // SAFETY: el conjunto de dispositivos se destruye antes de salir en todas las rutas, cada
+    // interfaz se enumera con un índice acotado (0..8) y el detalle se lee en un búfer propio.
     unsafe {
         let hdev = SetupDiGetClassDevsW(
             Some(&GUID_DEVCLASS_BATTERY),
@@ -104,7 +115,13 @@ pub fn design_capacity_mwh() -> Option<u32> {
     }
 }
 
+/// # Safety
+///
+/// `device` debe ser un handle abierto a un dispositivo de batería con acceso de lectura y
+/// escritura; la función emite `IOCTL` sobre él. El llamante conserva la propiedad del handle.
 unsafe fn query_design_capacity(device: windows::Win32::Foundation::HANDLE) -> Option<u32> {
+    // SAFETY: el llamante garantiza el handle. Los búferes son locales, del tamaño exacto que
+    // declara cada llamada, y las estructuras van inicializadas antes de recibir la respuesta.
     unsafe {
         let timeout: u32 = 0;
         let mut tag: u32 = 0;
@@ -147,16 +164,20 @@ unsafe fn query_design_capacity(device: windows::Win32::Foundation::HANDLE) -> O
 }
 
 /// Lectura por ciclo: solo APIs de consulta (más baratas y sin handles).
+#[must_use]
 pub fn read_cached(design_mwh: Option<u32>) -> BatterySample {
     read_with_design(design_mwh)
 }
 
+/// Igual que `read`, pero con la capacidad de diseño ya conocida (evita repetir el `IOCTL`).
+#[must_use]
 pub fn read_with_design(design_mwh: Option<u32>) -> BatterySample {
     let mut sample = BatterySample {
         design_mwh,
         ..Default::default()
     };
 
+    // SAFETY: la estructura es local y se inicializa antes de la llamada, que solo la rellena.
     unsafe {
         let mut sps = SYSTEM_POWER_STATUS::default();
         if GetSystemPowerStatus(&mut sps).is_ok() {
@@ -228,6 +249,7 @@ fn discharge_rate_mw(raw: u32) -> Option<u32> {
 }
 
 /// Alias usado por el bench.
+#[must_use]
 pub fn read() -> BatterySample {
     read_with_design(None)
 }

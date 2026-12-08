@@ -108,6 +108,32 @@ de dependencias de ejecución (una: `windows`), que es la regla que se quiere pr
 Extras que también corren: 5 propiedades con `proptest` (porcentajes acotados, contadores que
 retroceden, JSON sin controles) y `benches/sensors.rs` con `criterion`.
 
+## Prácticas de Rust aplicadas (y las que no)
+
+| Práctica | Estado | Dónde se comprueba |
+|---|---|---|
+| Edición 2024 y `rust-version = "1.85"` | sí, compilado | paso `version minima`: `cargo +1.85.0 check --release` dentro de la puerta |
+| `unsafe_op_in_unsafe_fn = "deny"`, `unused_must_use = "deny"` | sí | `[lints.rust]` |
+| `clippy::all = "deny"` y `pedantic = "warn"` | sí | 0 avisos con `-D warnings`; 10 excepciones justificadas una a una en `Cargo.toml` |
+| `#[must_use]` en toda la API pública | sí | 18 sitios; la excepción `must_use_candidate` se retiró |
+| Cero `unwrap`/`expect`/`panic!` fuera de pruebas | sí | búsqueda en `src` |
+| Cada bloque `unsafe` con `SAFETY:` y cada `unsafe fn` con `# Safety` | sí | 31 sitios revisados a mano |
+| `#![forbid(unsafe_code)]` en los módulos sin FFI | sí | `json`, `snapshot`, `main`, `brightness`, `slow` |
+| Documentación pública | sí | `#![warn(missing_docs)]` en `lib.rs`, sin avisos |
+| Pruebas: unitarias, contrato del JSON (16 claves en orden) y propiedades | sí | 21 en `cargo nextest run` |
+| `cargo audit` y `cargo deny` (licencias, fuentes, bans) | sí | puerta |
+| `panic = "abort"`, LTO completa, `strip` | sí | `[profile.release]` |
+| Sin `serde`: el JSON se escribe a mano | decisión medida | 38 KB de binario y ~0,5 MB de pico menos |
+
+Lo que **no** se hace, con el motivo:
+
+- **Miri**: no soporta llamadas Win32; no puede ejecutar este crate. La seguridad de la FFI se
+  sostiene en los contratos documentados y en el arnés de paridad, no en un intérprete.
+- **Fuzzing**: la superficie peligrosa es la FFI, no un parser; el JSON se escribe, no se lee.
+  La aritmética de contadores sí está cubierta con `proptest`.
+- **Cobertura**: `cargo-llvm-cov` no está instalado. No se afirma ningún porcentaje.
+- **CI**: no hay remoto. La puerta es un script local y nunca se declara "CI verde".
+- **`cargo-vet` y builds reproducibles**: pendientes; no bloquean R1.
 ## Lo que esto no prueba
 
 - **Otros equipos.** Solo hay este. La paridad está medida aquí; en un panel que sí soporte MCCS

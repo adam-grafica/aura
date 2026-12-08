@@ -4,8 +4,11 @@
 /// Contadores acumulados de `GetSystemTimes`, en unidades de 100 ns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CpuTimes {
+    /// Tiempo acumulado en reposo.
     pub idle: u64,
+    /// Tiempo acumulado en modo núcleo (incluye el reposo).
     pub kernel: u64,
+    /// Tiempo acumulado en modo usuario.
     pub user: u64,
 }
 
@@ -16,6 +19,7 @@ pub struct CpuUsage {
 }
 
 impl CpuUsage {
+    /// Añade una muestra y devuelve el uso 0–100 desde la anterior (0 en la primera).
     pub fn add(&mut self, current: CpuTimes) -> f64 {
         let value = self
             .previous

@@ -52,7 +52,6 @@ pedantic = { level = "warn", priority = -1 }
 cast_precision_loss = "allow"        # contadores u64 -> f64 pierden precisión muy por encima de lo relevante
 cast_possible_truncation = "allow"   # porcentajes 0..100 y recuentos acotados
 cast_sign_loss = "allow"             # tras comprobar el rango
-must_use_candidate = "allow"         # se documenta con #[must_use] donde importa
 missing_errors_doc = "allow"         # las funciones devuelven Option, no Result
 module_name_repetitions = "allow"    # sensors::cpu::CpuInfo se lee mejor que Cpu
 similar_names = "allow"              # idle/kernel/user son los nombres de la API

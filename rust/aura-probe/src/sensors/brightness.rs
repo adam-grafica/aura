@@ -8,6 +8,8 @@
 //! Una consulta cuesta milisegundos, así que el lector la cachea cinco segundos, igual que el
 //! oráculo.
 
+#![forbid(unsafe_code)]
+
 use windows::core::w;
 
 use crate::sensors::wmi;

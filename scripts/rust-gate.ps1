@@ -29,6 +29,18 @@ try {
         @{ Name = 'lint';           Cmd = { & $cargo clippy --all-targets --all-features -- -D warnings } },
         @{ Name = 'pruebas';        Cmd = { & $cargo nextest run --all-features } },
         @{ Name = 'doctests';       Cmd = { & $cargo test --doc --all-features } },
+        # La version minima declarada en Cargo.toml se comprueba de verdad, no se confia en ella.
+        # Compila con otra toolchain, asi que recompila: son ~25 s y solo corre en la puerta local.
+        @{ Name = 'version minima'; Cmd = {
+                $rustup = Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe'
+                $list = if (Test-Path $rustup) { & $rustup toolchain list } else { '' }
+                if ($list -match '1\.85\.0') {
+                    & $cargo '+1.85.0' check --release
+                } else {
+                    Write-Host 'OMITIDO: falta la toolchain 1.85.0 (rustup toolchain install 1.85.0)'
+                    $global:LASTEXITCODE = 0
+                }
+            } },
         @{ Name = 'presupuesto de dependencias'; Cmd = {
                 $lines = Get-Content 'Cargo.toml'
                 $inside = $false

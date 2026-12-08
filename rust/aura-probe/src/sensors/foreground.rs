@@ -15,16 +15,21 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::PWSTR;
 
+/// Lo que se sabe de la ventana en primer plano.
 #[derive(Default, Clone)]
 pub struct Foreground {
     /// Nombre del proceso sin ruta ni extensión (`Traycer`, no `Traycer.exe`).
     pub exe: Option<String>,
+    /// PID dueño de la ventana activa.
     pub pid: Option<u32>,
+    /// Ruta completa del ejecutable.
     pub path: Option<String>,
     /// Tiempo de CPU acumulado (núcleo + usuario) en unidades de 100 ns.
     pub cpu_ticks: Option<u64>,
 }
 
+/// Lee la ventana activa con un solo `OpenProcess`.
+#[must_use]
 pub fn read() -> Foreground {
     let mut fg = Foreground::default();
 
@@ -114,9 +119,6 @@ fn process_ticks(handle: windows::Win32::Foundation::HANDLE) -> Option<u64> {
 fn to_u64(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
-
-#[allow(dead_code)]
-const _: usize = size_of::<FILETIME>();
 
 #[cfg(test)]
 mod tests {

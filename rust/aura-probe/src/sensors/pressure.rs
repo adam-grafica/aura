@@ -28,11 +28,14 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// Una lectura de presión. Cada señal es independiente.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PressureSample {
+    /// Hilos listos esperando CPU (instantáneo).
     pub queue: Option<f64>,
+    /// Porcentaje de tiempo en DPC desde el refresco anterior.
     pub dpc: Option<f64>,
 }
 
 impl PressureSample {
+    /// Verdadero si al menos una de las dos señales tiene lectura.
     #[must_use]
     pub fn known(self) -> bool {
         self.queue.is_some() || self.dpc.is_some()
@@ -53,6 +56,7 @@ impl Default for Pressure {
 }
 
 impl Pressure {
+    /// Sensor vacío; el hilo de refresco arranca en la primera muestra.
     #[must_use]
     pub fn new() -> Self {
         Self {
