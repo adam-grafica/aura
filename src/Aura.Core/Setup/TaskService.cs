@@ -12,14 +12,28 @@ public sealed class TaskService
     }
 
     public async Task CreateAsync(string exePath, CancellationToken ct, string arguments = "--daemon")
+        => await CreateFromXmlAsync(ScheduledTask.TaskName, ScheduledTask.BuildXml(exePath, arguments), ct);
+
+    public async Task CreateEnsureAsync(string exePath, CancellationToken ct)
+        => await CreateFromXmlAsync(ScheduledTask.EnsureTaskName, ScheduledTask.BuildEnsureXml(exePath, 10), ct);
+
+    public async Task<bool> EnsureExistsAsync(CancellationToken ct)
     {
-        var xml = ScheduledTask.BuildXml(exePath, arguments);
+        var (exitCode, _) = await RunAsync($"/query /tn \"{ScheduledTask.EnsureTaskName}\"", ct);
+        return exitCode == 0;
+    }
+
+    public Task DeleteEnsureAsync(CancellationToken ct) =>
+        RunAsync($"/delete /tn \"{ScheduledTask.EnsureTaskName}\" /f", ct);
+
+    private async Task CreateFromXmlAsync(string taskName, string xml, CancellationToken ct)
+    {
         var path = Path.Combine(Path.GetTempPath(), $"aura-task-{Guid.NewGuid():N}.xml");
         await File.WriteAllTextAsync(path, xml, Encoding.Unicode, ct);
 
         try
         {
-            var (exitCode, output) = await RunAsync($"/create /tn \"{ScheduledTask.TaskName}\" /xml \"{path}\" /f", ct);
+            var (exitCode, output) = await RunAsync($"/create /tn \"{taskName}\" /xml \"{path}\" /f", ct);
             if (exitCode != 0)
                 throw new InvalidOperationException($"schtasks /create falló ({exitCode}): {output.Trim()}");
         }

@@ -55,4 +55,58 @@ public static class ScheduledTask
             ? "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" + document
             : document.ToString();
     }
-}
+
+    public const string EnsureTaskName = "Aura Ensure";
+
+    /// <summary>
+    /// Tarea del vigilante: ejecuta <c>aura ensure</c> cada pocos minutos. Es silenciosa cuando el
+    /// agente late y solo interviene cuando falta el latido, está viejo o el proceso desapareció.
+    /// No se solapa consigo misma y no se detiene al pasar a batería.
+    /// </summary>
+    public static string BuildEnsureXml(string exePath, int intervalMinutes, string? userId = null, DateTimeOffset? startAt = null)
+    {
+        static XName E(string name) => XName.Get(name, "http://schemas.microsoft.com/windows/2004/02/mit/task");
+
+        var escapedPath = SecurityElement.Escape(exePath) ?? exePath;
+        var sid = userId ?? WindowsIdentity.GetCurrent().User?.Value ?? "S-1-5-32-544";
+        var start = (startAt ?? DateTimeOffset.Now).AddMinutes(2);
+        var interval = Math.Max(1, intervalMinutes);
+
+        var document = new XDocument(
+            new XElement(E("Task"), new XAttribute("version", "1.2"),
+                new XElement(E("RegistrationInfo"),
+                    new XElement(E("Description"), "Vigilante de Aura: levanta el agente si deja de latir"),
+                    new XElement(E("URI"), @"\Aura Ensure")),
+                new XElement(E("Triggers"),
+                    new XElement(E("CalendarTrigger"),
+                        new XElement(E("StartBoundary"), start.ToString("yyyy-MM-ddTHH:mm:ss")),
+                        new XElement(E("Enabled"), "true"),
+                        new XElement(E("ScheduleByDay"), new XElement(E("DaysInterval"), "1")),
+                        new XElement(E("Repetition"),
+                            new XElement(E("Interval"), $"PT{interval}M"),
+                            new XElement(E("Duration"), "P1D"),
+                            new XElement(E("StopAtDurationEnd"), "false")))),
+                new XElement(E("Principals"),
+                    new XElement(E("Principal"), new XAttribute("id", "Author"),
+                        new XElement(E("UserId"), sid),
+                        new XElement(E("LogonType"), "InteractiveToken"),
+                        new XElement(E("RunLevel"), "HighestAvailable"))),
+                new XElement(E("Settings"),
+                    new XElement(E("MultipleInstancesPolicy"), "IgnoreNew"),
+                    new XElement(E("DisallowStartIfOnBatteries"), "false"),
+                    new XElement(E("StopIfGoingOnBatteries"), "false"),
+                    new XElement(E("AllowHardTerminate"), "true"),
+                    new XElement(E("StartWhenAvailable"), "true"),
+                    new XElement(E("ExecutionTimeLimit"), "PT5M"),
+                    new XElement(E("Hidden"), "true"),
+                    new XElement(E("IdleSettings"),
+                        new XElement(E("StopOnIdleEnd"), "false"),
+                        new XElement(E("RestartOnIdle"), "false"))),
+                new XElement(E("Actions"),
+                    new XElement(E("Exec"),
+                        new XElement(E("Command"), escapedPath),
+                        new XElement(E("Arguments"), "ensure"),
+                        new XElement(E("WorkingDirectory"), Path.GetDirectoryName(exePath) ?? string.Empty)))));
+
+        return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" + document;
+    }}

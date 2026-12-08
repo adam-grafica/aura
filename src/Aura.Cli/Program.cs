@@ -1,7 +1,10 @@
 using System.Globalization;
 using System.Security.Principal;
 using System.Text.Json;
-using Aura.Cli.Logging;
+using System.Diagnostics;
+using Aura.Core.Health;
+using Aura.Core.Logging;
+using Aura.Core.Setup;
 using Aura.Core;
 using Aura.Core.Actuators;
 using Aura.Core.Corpus;
@@ -45,6 +48,7 @@ internal static class Program
                 "uninstall" => await UninstallAsync(flags),
                 "config" => Config(flags),
                 "pipe-test" => PipeTest(),
+                "ensure" => await EnsureAsync(flags),
                 "selftest" => await SelfTestAsync(flags),   // interno: coste del bucle sin tocar el sistema
                 "version" or "--version" => PrintVersion(),
                 _ => Unknown(command)
@@ -187,6 +191,40 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Vigilante externo. La tarea "Aura Ensure" lo ejecuta cada 10 minutos: es silencioso cuando
+    /// el agente late y solo actúa si falta el latido, está viejo o el proceso desapareció.
+    /// No usa el pipe: tiene que funcionar aunque el daemon esté colgado.
+    /// </summary>
+    private static async Task<int> EnsureAsync(string[] flags)
+    {
+        var heartbeat = new Heartbeat(Path.Combine(StoragePaths.DataDirectory, "state.json"), new SystemClock());
+        var state = heartbeat.Read();
+
+        var name = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "Aura");
+        var alive = Process.GetProcessesByName(name).Any(p => p.Id != Environment.ProcessId);
+
+        var decision = EnsurePolicy.Decide(state, alive, DateTimeOffset.Now, TimeSpan.FromMinutes(10));
+        if (!decision.Restart) return 0;
+
+        var journal = new FileJournal(echo: false);
+        journal.Write($"Vigilante: reiniciando el agente ({decision.Reason}).");
+
+        var tasks = new TaskService();
+        try
+        {
+            // Si el proceso existe pero no late, primero se termina: la tarea usa IgnoreNew.
+            if (alive) await tasks.EndAsync(CancellationToken.None);
+            await tasks.RunAsync(CancellationToken.None);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            journal.Write($"Vigilante: no se pudo reiniciar: {ex.Message}");
+            return 1;
+        }
+    }
+
     private static async Task<int> DaemonAsync(string[] flags)
     {
         var dryRun = HasFlag(flags, "--dry-run");
@@ -236,6 +274,14 @@ internal static class Program
 
         journal.Write($"Aura daemon iniciado ({(dryRun ? "dry-run" : "real")}).");
 
+        // Higiene del diario: 30 días bastan para reconstruir un incidente.
+        (journal as FileJournal)?.Purge(DateTimeOffset.Now, 30);
+
+        // Latido y vigilante: el latido lo lee "aura ensure"; el vigilante detecta una vuelta
+        // que se quedó colgada sin bloquear el hilo (un cuelgue total lo cubre la tarea externa).
+        var heartbeat = new Heartbeat(Path.Combine(StoragePaths.DataDirectory, "state.json"), new SystemClock());
+        var watchdog = new StallWatchdog(TimeSpan.FromSeconds(150), new SystemClock());
+
         // Panel: el daemon es el único que lee sensores y manda; el pipe solo expone estado y
         // el cambio de modo. Lista cerrada de comandos en AuraIpc.Commands.
         var startedAt = DateTimeOffset.Now;
@@ -259,6 +305,8 @@ internal static class Program
         }
 
         var lastTickAt = DateTimeOffset.Now;
+        var exitCode = 0;
+        var consecutiveFailures = 0;
 
         while (!cancellation.IsCancellationRequested)
         {
@@ -272,6 +320,7 @@ internal static class Program
                 lastTickAt = tickAt;
 
                 await governor.TickAsync(cancellation.Token);
+                watchdog.Pulse();
 
                 if (!dryRun && auraPlan is Guid plan && DateTimeOffset.Now >= nextPlanCheck)
                 {
@@ -377,6 +426,20 @@ internal static class Program
                         await snapshots.SaveAsync(snapshot with { LastAuraBrightness = brightness }, cancellation.Token);
                     savedBrightness = brightness;
                 }
+
+                if (!dryRun)
+                {
+                    heartbeat.Beat("reconcile");
+
+                    if (watchdog.Evaluate())
+                    {
+                        journal.Write($"El bucle lleva {watchdog.SinceLastPulse.TotalSeconds:0} s sin avanzar: se reinicia.");
+                        exitCode = 4;
+                        break;
+                    }
+                }
+
+                consecutiveFailures = 0;
             }
             catch (OperationCanceledException)
             {
@@ -384,7 +447,15 @@ internal static class Program
             }
             catch (Exception ex)
             {
-                journal.Write($"Tick fallido: {ex.Message}");
+                consecutiveFailures++;
+                journal.Write($"Tick fallido ({consecutiveFailures}): {ex.Message}");
+
+                if (consecutiveFailures >= 3)
+                {
+                    journal.Write("Tres fallos seguidos: se deja que la tarea programada reinicie el agente.");
+                    exitCode = 4;
+                    break;
+                }
             }
 
             try
@@ -400,7 +471,7 @@ internal static class Program
         boost?.Release();
         await eco.ReleaseAllAsync(CancellationToken.None);
         journal.Write("Aura daemon detenido.");
-        return 0;
+        return exitCode;
     }
 
 

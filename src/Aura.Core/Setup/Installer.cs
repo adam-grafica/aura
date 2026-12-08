@@ -65,6 +65,7 @@ public sealed class Installer
         }
 
         await _tasks.CreateAsync(TargetExecutable, ct).ConfigureAwait(false);
+        await _tasks.CreateEnsureAsync(TargetExecutable, ct).ConfigureAwait(false);
         await _tasks.RunAsync(ct).ConfigureAwait(false);
         _journal.Write($"Aura instalado en {TargetDirectory} con el plan {auraPlan}.");
     }
@@ -95,6 +96,7 @@ public sealed class Installer
 
         await _tasks.EndAsync(ct).ConfigureAwait(false);
         await _tasks.DeleteAsync(ct).ConfigureAwait(false);
+        await _tasks.DeleteEnsureAsync(ct).ConfigureAwait(false);
         await _snapshots.RestoreAsync(ct).ConfigureAwait(false);
 
         var current = Environment.ProcessPath;
