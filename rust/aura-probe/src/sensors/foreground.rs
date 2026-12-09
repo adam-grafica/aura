@@ -86,7 +86,7 @@ pub fn read() -> Foreground {
 
 /// Nombre del proceso como lo publica `Process.ProcessName`: último componente de la ruta,
 /// sin la extensión final.
-fn process_name(full: &str) -> Option<String> {
+pub(crate) fn process_name(full: &str) -> Option<String> {
     let file = full.rsplit(['\\', '/']).next()?;
     if file.is_empty() {
         return None;
