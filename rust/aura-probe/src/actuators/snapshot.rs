@@ -35,8 +35,6 @@ use windows::Win32::System::Power::{
 };
 use windows::core::GUID;
 
-use crate::engine::governor::PowerProfile;
-
 use super::{brightness::BrightnessActuator, overlay::OverlayActuator};
 
 /// GUID del plan Equilibrado de Windows, el que se activa si el original desapareció.
@@ -86,8 +84,8 @@ pub struct ActuatorSnapshot {
     pub active_plan: Option<GUID>,
     /// Plan propio de Aura creado después de la captura, si el instalador lo adjuntó.
     pub aura_plan: Option<GUID>,
-    /// Overlay de energía original, o `None` si no había ninguno fijado.
-    pub overlay_active: Option<PowerProfile>,
+    /// GUID exacto del overlay de energía original, o `None` si no había ninguno fijado.
+    pub overlay_active: Option<GUID>,
     /// Brillo original del panel, si el equipo lo expone por WMI.
     pub brightness: Option<i32>,
     /// Último brillo que aplicó Aura. Si el brillo actual difiere, el usuario lo cambió
@@ -121,7 +119,7 @@ impl ActuatorSnapshot {
         Self {
             active_plan,
             aura_plan: None,
-            overlay_active: OverlayActuator.get_actual(),
+            overlay_active: OverlayActuator.actual_guid(),
             brightness: BrightnessActuator.read(),
             last_aura_brightness: None,
             suspend_values,
@@ -138,10 +136,13 @@ impl ActuatorSnapshot {
         let mut messages = Vec::with_capacity(5);
 
         messages.push(self.restore_suspend_values());
-        messages.push(match self.overlay_active {
-            Some(profile) => match OverlayActuator.set_overlay(profile) {
-                Ok(()) => format!("Overlay {profile:?} restaurado."),
-                Err(code) => format!("No se pudo restaurar el overlay {profile:?}: código {code}."),
+        messages.push(match &self.overlay_active {
+            Some(guid) => match OverlayActuator.set_guid(guid) {
+                Ok(()) => format!("Overlay {} restaurado.", plan_to_string(guid)),
+                Err(code) => format!(
+                    "No se pudo restaurar el overlay {}: código {code}.",
+                    plan_to_string(guid)
+                ),
             },
             None => "Sin overlay original: no hay que restaurar el overlay.".to_string(),
         });

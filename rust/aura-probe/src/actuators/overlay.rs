@@ -51,18 +51,31 @@ impl OverlayActuator {
     /// Cambia el overlay de energía al perfil dado.
     ///
     /// `Ok(())` si se aplicó. `Err` con el código de `powrprof.dll` si falló (sin
-    /// permisos, GUID no admitido, etc.). Mismo criterio que `SetGuid` del oráculo.
+    /// permisos, GUID no admitido, etc.). Mismo criterio que `Set` del oráculo.
     pub fn set_overlay(&self, profile: PowerProfile) -> Result<(), u32> {
-        let guid = to_guid(profile);
+        self.set_guid(&to_guid(profile))
+    }
 
+    /// Cambia el overlay de energía al GUID exacto, sin reducirlo a los tres perfiles
+    /// conocidos. Es lo que usa la restauración del snapshot, como `SetGuid` del oráculo.
+    pub fn set_guid(&self, guid: &GUID) -> Result<(), u32> {
         // SAFETY: el GUID es propio y válido durante la llamada; la función de `powrprof.dll`
         // no retiene la referencia.
-        let og = to_overlay_guid(&guid);
+        let og = to_overlay_guid(guid);
         let code = unsafe { PowerSetActiveOverlayScheme(&og) };
         if code == 0 { Ok(()) } else { Err(code) }
     }
 
-    /// Overlay de energía real del sistema, o `None` si no hay ninguno fijado.
+    /// GUID exacto del overlay real del sistema, o `None` si no hay ninguno fijado.
+    ///
+    /// Es el valor que guarda el snapshot: un GUID desconocido también se puede restaurar.
+    #[must_use]
+    pub fn actual_guid(&self) -> Option<GUID> {
+        read_actual()
+    }
+
+    /// Overlay de energía real del sistema, o `None` si no hay ninguno fijado o no es
+    /// uno de los tres perfiles conocidos.
     #[must_use]
     pub fn get_actual(&self) -> Option<PowerProfile> {
         from_guid(read_actual())
