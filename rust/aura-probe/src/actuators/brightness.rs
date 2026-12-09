@@ -1,4 +1,4 @@
-//! Actuador de brillo del panel interno vía WMI, con paridad exacta con `BrightnessActuator`
+//! Actuador de brillo del panel interno vía WMI, con paridad con `BrightnessActuator`
 //! del oráculo .NET.
 //!
 //! La vía es WMI (clases `WmiMonitorBrightnessLevel` y `WmiMonitorBrightnessMethods` del
@@ -8,11 +8,18 @@
 //! No hay estado: cada llamada va directo al sistema. La lectura usa la caché de 5 s del
 //! sensor de brillo (misma política que el oráculo); la escritura es inmediata con timeout
 //! de 1 s.
+//!
+//! La escritura se hace con `IWbemServices::ExecMethod` sobre la ruta de la instancia.
+//! Los parámetros se construyen a partir de la firma del método (`GetMethod` +
+//! `SpawnInstance` + `Put`). `Brightness` se envía como `VT_UI1`; `Timeout` se envía
+//! como `VT_I4` porque el proveedor rechaza `VT_UI4` con `WBEM_E_TYPE_MISMATCH`
+//! (0x80041005) aunque el metadato de la clase diga `UInt32`. El oráculo .NET asigna un
+//! `int` y funciona. Llamar a un índice de la vtable a mano era un error: el índice 9 de
+//! `IWbemClassObject` es `Next`, no `InvokeMethod`.
 
-use std::ffi::c_void;
-
-use windows::Win32::System::Variant::{VARIANT, VT_I4, VariantClear};
+use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_UI1, VariantClear};
 use windows::Win32::System::Wmi::IWbemClassObject;
+use windows::core::{PCWSTR, w};
 
 use crate::sensors::{brightness, wmi};
 
@@ -55,88 +62,132 @@ impl BrightnessActuator {
         let Some(instance) = services.first(&wmi::select("*", BRIGHTNESS_METHODS)) else {
             return false;
         };
-        set_on_instance(&instance, value, SET_TIMEOUT)
+        let Some(path) = wmi::string_field(&instance, w!("__PATH")) else {
+            return false;
+        };
+        let Some(class) = services.object(BRIGHTNESS_METHODS) else {
+            return false;
+        };
+
+        set_on_instance(&services, &class, &path, value, SET_TIMEOUT)
     }
 }
 
-/// Llama a `WmiSetBrightness` en el objeto WMI y devuelve si se aplicó.
-fn set_on_instance(instance: &IWbemClassObject, value: i32, timeout: i32) -> bool {
-    // El oráculo llama a `WmiSetBrightness` con Timeout=1 y Brightness=value.
-    //
-    // La API `IWbemClassObject::InvokeMethod` no está proyectada por el crate
-    // `windows` 0.101, así que se declara aquí como FFI sobre la vtable COM del
-    // objeto.
-    //
-    // SAFETY: el objeto WMI es válido durante la llamada; el BSTR es la propia
-    // matriz `Vec<u16>` (no se libera: WMI `InvokeMethod` no lo modifica); la
-    // matriz de `VARIANT` se libera con `VariantClear` al salir del bloque.
-    let mut name = wide(WMI_SET_BRIGHTNESS);
-    let mut params = build_params(&[timeout, value]);
+/// Llama a `WmiSetBrightness` sobre la instancia y devuelve si se aplicó.
+fn set_on_instance(
+    services: &wmi::Services,
+    class: &IWbemClassObject,
+    path: &str,
+    value: i32,
+    timeout: i32,
+) -> bool {
+    let Ok(brightness) = u8::try_from(value) else {
+        return false;
+    };
 
-    // El índice 9 de la vtable de `IWbemClassObject` corresponde a
-    // `InvokeMethod` según la jerarquía COM (`IUnknown` = 3 funciones, más 6
-    // funciones de `IWbemClassObject` antes de `InvokeMethod`).
-    //
-    // SAFETY: `obj_ptr` es el puntero COM del objeto WMI; la vtable está en la
-    // posición 0 del objeto y `InvokeMethod` está en el índice 9 de la vtable.
-    // Los punteros son válidos durante la llamada. `name` es la propia matriz
-    // `Vec<u16>` (BSTR válido, no se libera porque WMI no la modifica).
-    // `params` se limpia al salir.
+    let mut in_signature: Option<IWbemClassObject> = None;
+    let mut out_signature: Option<IWbemClassObject> = None;
+
+    // SAFETY: `class` es un objeto de clase WMI válido; los punteros de salida
+    // apuntan a locales que viven hasta el final de la función.
+    let got_signature = unsafe {
+        class.GetMethod(
+            w!("WmiSetBrightness"),
+            0,
+            &mut in_signature as *mut Option<IWbemClassObject>,
+            &mut out_signature as *mut Option<IWbemClassObject>,
+        )
+    };
+    if got_signature.is_err() {
+        return false;
+    }
+    let Some(in_signature) = in_signature else {
+        return false;
+    };
+
+    // SAFETY: la firma de entrada es un objeto de clase válido y `SpawnInstance`
+    // devuelve una instancia propia que se libera al salir de la función.
+    let Ok(params) = (unsafe { in_signature.SpawnInstance(0) }) else {
+        return false;
+    };
+
+    let mut timeout_variant = variant_i4(timeout);
+    let mut brightness_variant = variant_ui1(brightness);
+    let timeout_name = wide("Timeout");
+    let brightness_name = wide("Brightness");
+
+    // `cim_type = 0` conserva el tipo que ya declara la firma del método.
+    let applied = put(&params, PCWSTR(timeout_name.as_ptr()), &timeout_variant, 0)
+        && put(
+            &params,
+            PCWSTR(brightness_name.as_ptr()),
+            &brightness_variant,
+            0,
+        )
+        && services.exec_method(path, WMI_SET_BRIGHTNESS, &params);
+
+    // SAFETY: cada VARIANT se limpia una sola vez y no se vuelve a usar.
     unsafe {
-        let obj_ptr = windows::core::Interface::as_raw(instance);
-        let vtbl = *(obj_ptr as *const *const c_void);
-        // SAFETY: la vtable de COM es un array de punteros a funciones
-        // `extern "system"`. `std::mem::transmute` convierte el puntero a la
-        // firma esperada.
-        let fn_ptr: *const c_void = *(vtbl as *const *const c_void).add(9);
-        let invoke_fn: unsafe extern "system" fn(
-            *const c_void,
-            u32,
-            *mut u16,
-            u32,
-            *mut VARIANT,
-            *mut VARIANT,
-            *mut u32,
-        ) -> windows::core::HRESULT = std::mem::transmute(fn_ptr);
-
-        let result = invoke_fn(
-            obj_ptr,
-            0, // lFlags
-            name.as_mut_ptr(),
-            0, // lLocale
-            params.as_mut_ptr(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
-
-        // SAFETY: cada `VARIANT` se limpia una sola vez al salir del bloque.
-        for p in &mut params {
-            let _ = VariantClear(p);
-        }
-
-        result.is_ok()
+        let _ = VariantClear(&mut timeout_variant);
+        let _ = VariantClear(&mut brightness_variant);
     }
+
+    applied
 }
 
-/// Construye una matriz de `VARIANT` para los parámetros enteros del método.
-fn build_params(values: &[i32]) -> Vec<VARIANT> {
-    values
-        .iter()
-        .map(|v| {
-            let mut variant = VARIANT::default();
-            // La unión de `VARIANT` tiene `vt` como discriminante; se usa
-            // `write` para asignar al campo correcto sin destruir el valor anterior.
-            unsafe {
-                let inner = &mut variant.Anonymous.Anonymous;
-                inner.vt = VT_I4;
-                *std::ptr::addr_of_mut!(inner.Anonymous.lVal) = *v;
-            }
-            variant
-        })
-        .collect()
+/// Escribe un `VARIANT` en una propiedad de la instancia de parámetros.
+fn put(object: &IWbemClassObject, name: PCWSTR, value: &VARIANT, cim_type: i32) -> bool {
+    // SAFETY: `name` apunta a una cadena UTF-16 terminada en NUL y `value` es un
+    // VARIANT válido; `Put` copia el valor en el objeto.
+    unsafe { object.Put(name, 0, value, cim_type) }.is_ok()
 }
 
-/// Convierte una cadena UTF-8 a una matriz de UTF-16 con nul al final.
+/// `VARIANT` con el tipo CIM `sint32`, compatible con el `Timeout` del proveedor.
+fn variant_i4(value: i32) -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: se fija el discriminante antes de escribir el miembro de la unión.
+    unsafe {
+        let inner = &mut variant.Anonymous.Anonymous;
+        inner.vt = VT_I4;
+        *std::ptr::addr_of_mut!(inner.Anonymous.lVal) = value;
+    }
+    variant
+}
+
+/// `VARIANT` con el tipo CIM `uint8`, el de `Brightness`.
+fn variant_ui1(value: u8) -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: se fija el discriminante antes de escribir el miembro de la unión.
+    unsafe {
+        let inner = &mut variant.Anonymous.Anonymous;
+        inner.vt = VT_UI1;
+        *std::ptr::addr_of_mut!(inner.Anonymous.bVal) = value;
+    }
+    variant
+}
+
+/// Convierte una cadena UTF-8 a una matriz de UTF-16 con NUL al final.
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{variant_i4, variant_ui1};
+    use windows::Win32::System::Variant::{VT_I4, VT_UI1};
+
+    #[test]
+    fn variants_use_the_types_the_provider_accepts() {
+        let i4 = variant_i4(1);
+        let ui1 = variant_ui1(90);
+
+        // SAFETY: se lee el miembro que corresponde al discriminante que se acaba
+        // de fijar en cada VARIANT.
+        unsafe {
+            assert_eq!(i4.Anonymous.Anonymous.vt, VT_I4);
+            assert_eq!(i4.Anonymous.Anonymous.Anonymous.lVal, 1);
+            assert_eq!(ui1.Anonymous.Anonymous.vt, VT_UI1);
+            assert_eq!(ui1.Anonymous.Anonymous.Anonymous.bVal, 90);
+        }
+    }
 }

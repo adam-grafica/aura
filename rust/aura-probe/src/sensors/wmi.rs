@@ -20,11 +20,11 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Variant::{
-    VARIANT, VT_BOOL, VT_I2, VT_I4, VT_UI1, VT_UI4, VariantClear,
+    VARIANT, VT_BOOL, VT_BSTR, VT_I2, VT_I4, VT_UI1, VT_UI4, VariantClear,
 };
 use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_FLAG_RETURN_WBEM_COMPLETE, WBEM_INFINITE,
 };
 use windows::core::{BSTR, GUID, IUnknown, Interface, PCWSTR};
 
@@ -113,6 +113,47 @@ impl Services {
             objects[0].take()
         }
     }
+
+    /// Obtiene un objeto por ruta (una clase o una instancia), o `None` si no existe.
+    #[must_use]
+    pub fn object(&self, path: &str) -> Option<IWbemClassObject> {
+        let mut object: Option<IWbemClassObject> = None;
+
+        // SAFETY: `object` recibe el puntero de salida; la interfaz se libera al salir.
+        unsafe {
+            self.inner
+                .GetObject(
+                    &BSTR::from(path),
+                    WBEM_FLAG_RETURN_WBEM_COMPLETE,
+                    None,
+                    Some(&mut object as *mut Option<IWbemClassObject>),
+                    None,
+                )
+                .ok()?;
+        }
+
+        object
+    }
+
+    /// Ejecuta un método de instancia con los parámetros ya construidos.
+    #[must_use]
+    pub fn exec_method(&self, path: &str, method: &str, params: &IWbemClassObject) -> bool {
+        // SAFETY: la ruta y el método son BSTR propios; `params` es un objeto de
+        // entrada válido y el resultado no se necesita.
+        unsafe {
+            self.inner
+                .ExecMethod(
+                    &BSTR::from(path),
+                    &BSTR::from(method),
+                    WBEM_FLAG_RETURN_WBEM_COMPLETE,
+                    None,
+                    params,
+                    None,
+                    None,
+                )
+                .is_ok()
+        }
+    }
 }
 
 /// Inicializa COM una vez por hilo y la política de seguridad una vez por proceso.
@@ -164,6 +205,22 @@ pub fn u32_field(object: &IWbemClassObject, name: PCWSTR) -> Option<u32> {
                 VT_I4 => u32::try_from(inner.Anonymous.lVal).ok(),
                 VT_I2 => u32::try_from(inner.Anonymous.iVal).ok(),
                 _ => None,
+            }
+        }
+    })
+}
+
+/// Lee una propiedad de texto (`VT_BSTR`) de un objeto WMI.
+#[must_use]
+pub fn string_field(object: &IWbemClassObject, name: PCWSTR) -> Option<String> {
+    with_field(object, name, |value| {
+        // SAFETY: `vt` decide qué miembro de la unión es válido.
+        unsafe {
+            let inner = &value.Anonymous.Anonymous;
+            if inner.vt == VT_BSTR {
+                Some(String::from_utf16_lossy(&inner.Anonymous.bstrVal))
+            } else {
+                None
             }
         }
     })
