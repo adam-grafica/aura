@@ -1,10 +1,11 @@
-//! Sensores del daemon Aura en Rust: solo consulta, sin escrituras ni elevación.
+//! Núcleo del daemon Aura en Rust: sensores, motor de decisión y actuadores.
 //!
 //! La separación es deliberada:
 //!
 //! - `json` y `snapshot` escriben el esquema fijo a mano y son puros (`#![forbid(unsafe_code)]`).
 //! - `sensors::cpu_usage` contiene la aritmética de contadores, también pura y comprobable.
-//! - los módulos de `sensors` que hablan con Win32 concentran el `unsafe`, con `// SAFETY:`.
+//! - los módulos de `sensors` solo leen; los de `actuators` escriben con APIs documentadas.
+//! - todo el `unsafe` de Win32 se concentra en esos módulos y se documenta con `// SAFETY:`.
 //!
 #![warn(missing_docs)]
 

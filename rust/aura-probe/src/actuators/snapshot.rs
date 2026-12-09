@@ -1,16 +1,27 @@
-//! Snapshot del estado original del sistema y su restauración, con paridad exacta
-//! con `SnapshotService` + `AuraSnapshot` del oráculo .NET.
+//! Snapshot del estado original del sistema y su restauración, con paridad con
+//! `SnapshotService` + `AuraSnapshot` del oráculo .NET.
 //!
 //! `capture` lee el plan de energía activo, el overlay de energía vigente, el brillo
 //! del panel y los valores DC de suspensión. Cada lectura es independiente: si una
-//! falla, su campo queda `None`/vacío y el resto sigue. `restore` aplica de vuelta
-//! plan, overlay y brillo, con la misma independencia: un paso fallido se comunica
-//! pero no aborta el resto. Los valores DC de suspensión **no** se restauran aquí:
-//! se restauran en la desinstalación .NET del agente, fuera del alcance de esta sonda.
+//! falla, su campo queda `None`/vacío y el resto sigue.
+//!
+//! `restore` reproduce el orden del oráculo:
+//!
+//! 1. Escribe los valores DC grabados en el plan original (aunque esté inactivo).
+//! 2. Restaura el overlay.
+//! 3. Restaura el brillo, salvo que el usuario lo haya cambiado a mano después del
+//!    último brillo aplicado por Aura (`last_aura_brightness`).
+//! 4. Activa el plan original; si ya no existe, activa Equilibrado.
+//! 5. Borra el plan propio de Aura, si existe.
+//!
+//! Los valores DC se guardan solo cuando la lectura fue correcta. A diferencia del
+//! oráculo, que usa `uint.MaxValue` como centinela de error y por eso omite el valor
+//! legítimo `0xFFFFFFFF` («nunca»), aquí la ausencia en el mapa ya distingue el fallo:
+//! un `0xFFFFFFFF` grabado se restaura tal cual. Es una divergencia deliberada que
+//! evita dejar puesto un valor de Aura que el usuario tenía como «nunca».
 //!
 //! `PowerGetActiveScheme` y `PowerSetActiveScheme` requieren la feature
 //! `Win32_System_Registry` del crate `windows` 0.101; sin ella no se proyectan.
-//! `PowerReadDCValueIndex` está disponible sin ella.
 //!
 //! El `unsafe` se concentra aquí y se documenta con `// SAFETY:`.
 
@@ -19,13 +30,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::System::Power::{
-    PowerGetActiveScheme, PowerReadDCValueIndex, PowerSetActiveScheme,
+    ACCESS_SCHEME, PowerDeleteScheme, PowerEnumerate, PowerGetActiveScheme, PowerReadDCValueIndex,
+    PowerSetActiveScheme, PowerWriteDCValueIndex,
 };
 use windows::core::GUID;
 
 use crate::engine::governor::PowerProfile;
 
 use super::{brightness::BrightnessActuator, overlay::OverlayActuator};
+
+/// GUID del plan Equilibrado de Windows, el que se activa si el original desapareció.
+const BALANCED_SCHEME: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 
 /// GUIDs de suspensión y vídeo que la sonda graba, con su subgrupo de origen.
 ///
@@ -41,6 +56,26 @@ mod power_ids {
     pub const ADAPTIVE_BRIGHTNESS: &str = "fbd9aa66-9553-4097-ba44-ed6e9d65eab8";
 }
 
+/// Ajustes DC con su subgrupo, en el orden de `AuraSnapshot`.
+const SUSPEND_SETTINGS: [(&str, &str, &str); 4] = [
+    (
+        "hibernate-idle",
+        power_ids::SUB_SLEEP,
+        power_ids::HIBERNATE_IDLE,
+    ),
+    (
+        "standby-idle",
+        power_ids::SUB_SLEEP,
+        power_ids::STANDBY_IDLE,
+    ),
+    ("video-idle", power_ids::SUB_SLEEP, power_ids::VIDEO_IDLE),
+    (
+        "adaptive-brightness",
+        power_ids::SUB_VIDEO,
+        power_ids::ADAPTIVE_BRIGHTNESS,
+    ),
+];
+
 /// Snapshot del estado original del sistema, antes de que Aura toque nada.
 ///
 /// Cada campo es independiente: si su lectura o escritura falla, los demás
@@ -49,10 +84,15 @@ mod power_ids {
 pub struct ActuatorSnapshot {
     /// Plan de energía original (el activo cuando se capturó), o `None` si no se pudo leer.
     pub active_plan: Option<GUID>,
+    /// Plan propio de Aura creado después de la captura, si el instalador lo adjuntó.
+    pub aura_plan: Option<GUID>,
     /// Overlay de energía original, o `None` si no había ninguno fijado.
     pub overlay_active: Option<PowerProfile>,
     /// Brillo original del panel, si el equipo lo expone por WMI.
     pub brightness: Option<i32>,
+    /// Último brillo que aplicó Aura. Si el brillo actual difiere, el usuario lo cambió
+    /// a mano y la restauración respeta su valor.
+    pub last_aura_brightness: Option<i32>,
     /// Índices DC de suspensión grabados contra el plan, con clave = nombre de `powercfg`.
     /// Vacío si no se pudo leer el plan o ninguna de las lecturas fue correcta.
     pub suspend_values: HashMap<String, u32>,
@@ -65,7 +105,8 @@ impl ActuatorSnapshot {
     ///
     /// Cada lectura es independiente: si `PowerGetActiveScheme` falla, el plan queda
     /// `None` y los valores DC no se leen, pero el overlay y el brillo se leen igual.
-    /// No hay modo de fallo total.
+    /// No hay modo de fallo total. `aura_plan` y `last_aura_brightness` empiezan vacíos:
+    /// los fija el ciclo de vida de Aura, no la captura.
     #[must_use]
     pub fn capture() -> Self {
         // El plan se lee primero porque los valores DC de suspensión se leen contra ese
@@ -79,33 +120,24 @@ impl ActuatorSnapshot {
 
         Self {
             active_plan,
+            aura_plan: None,
             overlay_active: OverlayActuator.get_actual(),
             brightness: BrightnessActuator.read(),
+            last_aura_brightness: None,
             suspend_values,
             captured_at: now_ns(),
         }
     }
 
-    /// Restaura el estado original: plan, overlay y brillo. No toca `suspend_values`.
+    /// Restaura el estado original con el orden y las reglas del oráculo.
     ///
-    /// Devuelve un mensaje por cada paso, en orden: plan, overlay, brillo. Un paso
-    /// fallido se comunica en su mensaje pero no aborta el resto: se intenta todo lo
-    /// que se podía intentar.
+    /// Devuelve un mensaje por paso: valores DC, overlay, brillo, plan y plan Aura.
+    /// Un paso fallido se comunica en su mensaje pero no aborta el resto.
     #[must_use]
     pub fn restore(&self) -> Vec<String> {
-        let mut messages = Vec::with_capacity(3);
+        let mut messages = Vec::with_capacity(5);
 
-        messages.push(match &self.active_plan {
-            Some(plan) => match write_active_scheme(plan) {
-                Ok(()) => format!("Plan {} restaurado.", plan_to_string(plan)),
-                Err(code) => format!(
-                    "No se pudo restaurar el plan {}: código {code}.",
-                    plan_to_string(plan)
-                ),
-            },
-            None => "Sin plan original: no hay que restaurar el plan.".to_string(),
-        });
-
+        messages.push(self.restore_suspend_values());
         messages.push(match self.overlay_active {
             Some(profile) => match OverlayActuator.set_overlay(profile) {
                 Ok(()) => format!("Overlay {profile:?} restaurado."),
@@ -113,8 +145,67 @@ impl ActuatorSnapshot {
             },
             None => "Sin overlay original: no hay que restaurar el overlay.".to_string(),
         });
+        messages.push(self.restore_brightness());
+        messages.push(self.restore_plan());
+        messages.push(self.delete_aura_plan());
 
-        messages.push(match self.brightness {
+        messages
+    }
+
+    /// Escribe los valores DC grabados en el plan original, aunque esté inactivo.
+    fn restore_suspend_values(&self) -> String {
+        let Some(plan) = &self.active_plan else {
+            return "Sin plan original: no hay valores DC que restaurar.".to_string();
+        };
+
+        let present: Vec<(&str, &str, &str)> = SUSPEND_SETTINGS
+            .iter()
+            .filter(|entry| self.suspend_values.contains_key(entry.0))
+            .copied()
+            .collect();
+        if present.is_empty() {
+            return "Sin valores DC grabados: no hay que restaurarlos.".to_string();
+        }
+
+        let total = present.len();
+        let mut restored = 0usize;
+        for (name, subgroup, setting) in present {
+            let Some(value) = self.suspend_values.get(name) else {
+                continue;
+            };
+            let sub_guid = parse_guid(subgroup);
+            let set_guid = parse_guid(setting);
+
+            // SAFETY: los GUID son propios y válidos durante la llamada; el plan es el
+            // original capturado y `PowerWriteDCValueIndex` no retiene las referencias.
+            let code = unsafe {
+                PowerWriteDCValueIndex(None, plan, Some(&sub_guid), Some(&set_guid), *value)
+            };
+            if code == 0 {
+                restored += 1;
+            }
+        }
+
+        format!(
+            "Valores DC restaurados en el plan {}: {restored} de {}.",
+            plan_to_string(plan),
+            total
+        )
+    }
+
+    /// Restaura el brillo original salvo que el usuario lo haya cambiado a mano.
+    fn restore_brightness(&self) -> String {
+        let current = BrightnessActuator.read();
+        if brightness_was_manual(self.last_aura_brightness, current) {
+            return match current {
+                Some(percent) => {
+                    format!("Brillo cambiado a mano: se respeta el {percent}% actual.")
+                }
+                None => "Brillo cambiado a mano: se respeta el valor actual.".to_string(),
+            };
+        }
+
+        match self.brightness {
             Some(percent) => {
                 if BrightnessActuator.set(percent) {
                     format!("Brillo {percent}% restaurado.")
@@ -123,9 +214,111 @@ impl ActuatorSnapshot {
                 }
             }
             None => "Sin brillo original: no hay que restaurar el brillo.".to_string(),
-        });
+        }
+    }
 
-        messages
+    /// Activa el plan original, o Equilibrado si el original ya no existe.
+    fn restore_plan(&self) -> String {
+        let Some(plan) = &self.active_plan else {
+            return "Sin plan original: no hay que restaurar el plan.".to_string();
+        };
+
+        if scheme_exists(plan) {
+            return match write_active_scheme(plan) {
+                Ok(()) => format!("Plan {} restaurado.", plan_to_string(plan)),
+                Err(code) => format!(
+                    "No se pudo restaurar el plan {}: código {code}.",
+                    plan_to_string(plan)
+                ),
+            };
+        }
+
+        let balanced = parse_guid(BALANCED_SCHEME);
+        match write_active_scheme(&balanced) {
+            Ok(()) => format!(
+                "El plan original {} ya no existe; se activa Equilibrado.",
+                plan_to_string(plan)
+            ),
+            Err(code) => format!(
+                "El plan original {} ya no existe y no se pudo activar Equilibrado: código {code}.",
+                plan_to_string(plan)
+            ),
+        }
+    }
+
+    /// Borra el plan propio de Aura si sigue existiendo.
+    fn delete_aura_plan(&self) -> String {
+        let Some(aura) = &self.aura_plan else {
+            return "Sin plan Aura: no hay que eliminarlo.".to_string();
+        };
+
+        if !scheme_exists(aura) {
+            return format!("El plan Aura {} ya no existe.", plan_to_string(aura));
+        }
+
+        // SAFETY: el GUID es propio y válido durante la llamada; el plan ya está
+        // inactivo porque se activó el original en el paso anterior.
+        let code = unsafe { PowerDeleteScheme(None, aura) };
+        if code.0 == 0 {
+            format!("Plan Aura {} eliminado.", plan_to_string(aura))
+        } else {
+            format!(
+                "No se pudo eliminar el plan Aura {}: código {}.",
+                plan_to_string(aura),
+                code.0
+            )
+        }
+    }
+}
+
+/// Verdadero si el brillo actual no coincide con el último que aplicó Aura.
+///
+/// Sin lectura actual o sin último brillo de Aura no se puede afirmar que el cambio
+/// sea manual, así que se restaura el original, igual que el oráculo.
+fn brightness_was_manual(last_aura: Option<i32>, current: Option<i32>) -> bool {
+    matches!((last_aura, current), (Some(last), Some(now)) if last != now)
+}
+
+/// Indica si un plan de energía existe en el sistema.
+///
+/// Enumera los planes con `PowerEnumerate` en vez de lanzar `powercfg /list`: es la
+/// API documentada y no depende de la salida localizada de una herramienta.
+#[must_use]
+pub fn scheme_exists(scheme: &GUID) -> bool {
+    let mut index = 0u32;
+    loop {
+        let mut bytes = [0u8; core::mem::size_of::<GUID>()];
+        let mut size = bytes.len() as u32;
+
+        // SAFETY: el búfer tiene capacidad para un GUID y `size` declara su tamaño;
+        // `PowerEnumerate` escribe como máximo `size` bytes.
+        let code = unsafe {
+            PowerEnumerate(
+                None,
+                None,
+                None,
+                ACCESS_SCHEME,
+                index,
+                Some(bytes.as_mut_ptr()),
+                &mut size,
+            )
+        };
+        if code.0 != 0 {
+            return false;
+        }
+
+        // SAFETY: en éxito, `PowerEnumerate` escribió un GUID completo en el búfer.
+        let found = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast::<GUID>()) };
+        if found == *scheme {
+            return true;
+        }
+
+        index = index.saturating_add(1);
+        // Un enumerador roto no debe colgar el proceso: Windows no tiene más de un
+        // centenar de planes, y este límite solo se alcanza si algo va mal.
+        if index > 128 {
+            return false;
+        }
     }
 }
 
@@ -147,7 +340,7 @@ fn read_active_scheme() -> Option<GUID> {
     let guid = unsafe { *guid_ptr };
 
     // SAFETY: el puntero es el que devolvió la API y se libera exactamente una vez;
-    // `LocalFree` es un no-op sobre un manejero nulo, que ya fue descartado arriba.
+    // `LocalFree` es un no-op sobre un manejador nulo, que ya fue descartado arriba.
     unsafe {
         LocalFree(Some(HLOCAL(guid_ptr as *mut core::ffi::c_void)));
     }
@@ -160,11 +353,7 @@ fn read_active_scheme() -> Option<GUID> {
 fn write_active_scheme(plan: &GUID) -> Result<(), u32> {
     // SAFETY: el GUID es propio y válido durante la llamada; `powrprof` no lo retiene.
     let code = unsafe { PowerSetActiveScheme(None, Some(plan)) };
-    if code.0 == 0 {
-        Ok(())
-    } else {
-        Err(code.0 as u32)
-    }
+    if code.0 == 0 { Ok(()) } else { Err(code.0) }
 }
 
 /// Índices DC de suspensión grabados contra el plan dado, con clave = nombre legible
@@ -173,34 +362,9 @@ fn write_active_scheme(plan: &GUID) -> Result<(), u32> {
 fn read_suspend_values(plan: &GUID) -> HashMap<String, u32> {
     let mut map = HashMap::new();
 
-    read_dc_value(
-        plan,
-        &mut map,
-        "hibernate-idle",
-        power_ids::SUB_SLEEP,
-        power_ids::HIBERNATE_IDLE,
-    );
-    read_dc_value(
-        plan,
-        &mut map,
-        "standby-idle",
-        power_ids::SUB_SLEEP,
-        power_ids::STANDBY_IDLE,
-    );
-    read_dc_value(
-        plan,
-        &mut map,
-        "video-idle",
-        power_ids::SUB_SLEEP,
-        power_ids::VIDEO_IDLE,
-    );
-    read_dc_value(
-        plan,
-        &mut map,
-        "adaptive-brightness",
-        power_ids::SUB_VIDEO,
-        power_ids::ADAPTIVE_BRIGHTNESS,
-    );
+    for (name, subgroup, setting) in SUSPEND_SETTINGS {
+        read_dc_value(plan, &mut map, name, subgroup, setting);
+    }
 
     map
 }
@@ -290,7 +454,9 @@ fn plan_to_string(plan: &GUID) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActuatorSnapshot, parse_guid, plan_to_string};
+    use super::{
+        ActuatorSnapshot, brightness_was_manual, parse_guid, plan_to_string, scheme_exists,
+    };
     use windows::core::GUID;
 
     #[test]
@@ -330,12 +496,47 @@ mod tests {
     fn restore_empty_snapshot_reports_nothing_to_restore() {
         let empty = ActuatorSnapshot::default();
         let messages = empty.restore();
-        assert_eq!(messages.len(), 3);
+        assert_eq!(messages.len(), 5);
         for m in &messages {
-            assert!(
-                m.contains("no hay que restaurar"),
-                "unexpected message: {m}"
-            );
+            assert!(m.contains("no hay"), "unexpected message: {m}");
         }
+    }
+
+    #[test]
+    fn brightness_is_manual_only_when_both_readings_differ() {
+        assert!(!brightness_was_manual(Some(90), Some(90)));
+        assert!(brightness_was_manual(Some(90), Some(50)));
+        assert!(!brightness_was_manual(Some(90), None));
+        assert!(!brightness_was_manual(None, Some(50)));
+        assert!(!brightness_was_manual(None, None));
+    }
+
+    #[test]
+    fn every_suspend_setting_has_a_unique_name_and_canonical_guid() {
+        use std::collections::HashSet;
+
+        let mut names = HashSet::new();
+        for (name, subgroup, setting) in super::SUSPEND_SETTINGS {
+            assert!(names.insert(name), "nombre repetido: {name}");
+            assert_eq!(plan_to_string(&parse_guid(subgroup)).len(), 32);
+            assert_eq!(plan_to_string(&parse_guid(setting)).len(), 32);
+            assert_ne!(parse_guid(subgroup), GUID::default());
+            assert_ne!(parse_guid(setting), GUID::default());
+        }
+        assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn balanced_scheme_exists_and_a_random_one_does_not() {
+        let balanced = parse_guid(super::BALANCED_SCHEME);
+        assert!(scheme_exists(&balanced));
+
+        let impossible = GUID::from_values(
+            0xdead_beef,
+            0xdead,
+            0xdead,
+            [0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef],
+        );
+        assert!(!scheme_exists(&impossible));
     }
 }
