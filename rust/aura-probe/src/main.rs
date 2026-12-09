@@ -9,10 +9,13 @@
 #![forbid(unsafe_code)]
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aura_probe::actuators::remote::RemoteHold;
 use aura_probe::corpus::Config;
+use aura_probe::daemon::remote_store::{self, RemoteIntent};
+use aura_probe::daemon::{DaemonError, DaemonExit, DaemonOptions, default_data_dir};
 use aura_probe::engine::governor::Governor;
 use aura_probe::sensors::{SensorReader, battery, brightness, cpu, foreground, proc_stats};
 
@@ -27,13 +30,16 @@ fn main() {
         "stream" => stream(&args),
         "replay" => replay(&args),
         "remote" => remote(&args),
+        "daemon" => daemon(&args),
         "version" | "--version" | "-V" => version(),
         other => {
             eprintln!("subcomando desconocido: {other}");
             eprintln!(
                 "uso: aura-probe [probe [--no-design] [--wait-ms N] | bench [--iters N] [--decision] | \
                  stream [--hz N] [--seconds N] [--wait-ms N] | replay --corpus <ruta> [--json] \
-                 | remote [--seconds N] [--no-display] | version]"
+                 | remote [--seconds N] [--no-display] [--persist] [--off] [--data-dir PATH] \
+                 | daemon [--dry-run|--apply] [--pipe NAME] [--mutex NAME] [--data-dir PATH] \
+                   [--seconds N] | version]"
             );
             2
         }
@@ -156,6 +162,26 @@ fn remote(args: &[String]) -> i32 {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0);
     let keep_display_on = !has_flag(args, "--no-display");
+    let data_dir = value_of(args, "--data-dir").map_or_else(default_data_dir, PathBuf::from);
+    let intent_path = data_dir.join("remote.json");
+
+    if has_flag(args, "--off") {
+        remote_store::clear(&intent_path);
+        write_line("{\"remote\":{\"persisted\":false}}");
+        return 0;
+    }
+
+    if has_flag(args, "--persist") {
+        let intent = RemoteIntent {
+            enabled: true,
+            keep_display_on,
+        };
+        if let Err(error) = remote_store::save(&intent_path, intent) {
+            eprintln!("no se pudo guardar remote.json: {error}");
+            return 1;
+        }
+        write_line("{\"remote\":{\"persisted\":true}}");
+    }
 
     let Some(hold) = RemoteHold::acquire("Aura: modo remoto", keep_display_on) else {
         eprintln!("no se pudo crear la solicitud de energía");
@@ -180,6 +206,56 @@ fn remote(args: &[String]) -> i32 {
     }
 
     0
+}
+
+/// Daemon nativo. Sin `--apply` usa nombres de desarrollo y un directorio aparte:
+/// así una prueba nunca pisa el estado del producto instalado.
+fn daemon(args: &[String]) -> i32 {
+    let apply = has_flag(args, "--apply") && !has_flag(args, "--dry-run");
+    let mut options = if apply {
+        DaemonOptions::production(true)
+    } else {
+        DaemonOptions {
+            pipe_name: "Aura.Agent.dev.v1".to_string(),
+            mutex_name: r"Local\Aura.Agent.dev".to_string(),
+            data_dir: std::env::var_os("LOCALAPPDATA")
+                .map_or_else(std::env::temp_dir, PathBuf::from)
+                .join("Aura")
+                .join("dev"),
+            apply: false,
+            run_for: None,
+        }
+    };
+
+    if let Some(name) = value_of(args, "--pipe") {
+        options.pipe_name = name.to_string();
+    }
+    if let Some(name) = value_of(args, "--mutex") {
+        options.mutex_name = name.to_string();
+    }
+    if let Some(dir) = value_of(args, "--data-dir") {
+        options.data_dir = PathBuf::from(dir);
+    }
+    options.run_for = value_of(args, "--seconds")
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .map(Duration::from_secs);
+
+    match aura_probe::daemon::run(&options) {
+        Ok(DaemonExit::Stopped) => 0,
+        Ok(DaemonExit::AlreadyRunning) => {
+            eprintln!("Aura ya se está ejecutando en esta máquina.");
+            2
+        }
+        Err(error @ DaemonError::ElevationRequired) => {
+            eprintln!("{error}");
+            3
+        }
+        Err(error) => {
+            eprintln!("Error: {error}");
+            1
+        }
+    }
 }
 
 fn version() -> i32 {
