@@ -11,6 +11,7 @@
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aura_probe::actuators::remote::RemoteHold;
 use aura_probe::corpus::Config;
 use aura_probe::engine::governor::Governor;
 use aura_probe::sensors::{SensorReader, battery, brightness, cpu, foreground, proc_stats};
@@ -25,13 +26,14 @@ fn main() {
         "bench" => bench(&args),
         "stream" => stream(&args),
         "replay" => replay(&args),
+        "remote" => remote(&args),
         "version" | "--version" | "-V" => version(),
         other => {
             eprintln!("subcomando desconocido: {other}");
             eprintln!(
                 "uso: aura-probe [probe [--no-design] [--wait-ms N] | bench [--iters N] [--decision] | \
                  stream [--hz N] [--seconds N] [--wait-ms N] | replay --corpus <ruta> [--json] \
-                 | version]"
+                 | remote [--seconds N] [--no-display] | version]"
             );
             2
         }
@@ -142,6 +144,42 @@ fn epoch_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis())
+}
+
+/// Mantiene una solicitud de energía activa mientras el proceso viva.
+///
+/// Sin `--seconds` no termina: está pensado para el daemon o para dejarlo
+/// corriendo en segundo plano. Ctrl+C termina el proceso y Windows libera la
+/// solicitud aunque `Drop` no llegue a ejecutarse.
+fn remote(args: &[String]) -> i32 {
+    let seconds = value_of(args, "--seconds")
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0);
+    let keep_display_on = !has_flag(args, "--no-display");
+
+    let Some(hold) = RemoteHold::acquire("Aura: modo remoto", keep_display_on) else {
+        eprintln!("no se pudo crear la solicitud de energía");
+        return 1;
+    };
+
+    write_line(&format!(
+        "{{\"remote\":{{\"systemRequired\":{},\"displayRequired\":{},\
+         \"reason\":\"Aura: modo remoto\"}}}}",
+        hold.system_required(),
+        hold.display_required(),
+    ));
+
+    if let Some(seconds) = seconds {
+        std::thread::sleep(Duration::from_secs(seconds));
+        drop(hold);
+        write_line("{\"remote\":{\"active\":false}}");
+    } else {
+        loop {
+            std::thread::park();
+        }
+    }
+
+    0
 }
 
 fn version() -> i32 {
