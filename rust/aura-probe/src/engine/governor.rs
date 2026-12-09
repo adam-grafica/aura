@@ -27,7 +27,7 @@ pub enum Fluidity {
 impl Fluidity {
     /// Cadena exacta del oráculo.
     #[must_use]
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Calm => "Calm",
             Self::Elevated => "Elevated",
@@ -73,7 +73,7 @@ pub enum PowerProfile {
 impl PowerProfile {
     /// Cadena exacta del oráculo.
     #[must_use]
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Eco => "Eco",
             Self::Balanced => "Balanced",
@@ -370,6 +370,28 @@ impl FluidityGuard {
     }
 }
 
+/// Actuador de energía que el gobernador usa para overlay y brillo.
+///
+/// El replay y las pruebas usan [`DryRunActuator`]; el daemon usa `LiveActuator`.
+/// Grabar las llamadas forma parte del contrato: el corpus las compara campo a campo.
+pub trait PowerActuator: Send {
+    /// Aplica un overlay de energía.
+    fn set_overlay(&mut self, profile: PowerProfile);
+    /// Aplica un brillo al panel.
+    fn set_brightness(&mut self, percent: i32);
+    /// Overlay real vigente, si se puede leer.
+    fn actual_overlay(&self) -> Option<PowerProfile>;
+    /// Último brillo conocido.
+    fn brightness(&self) -> i32;
+    /// Llamadas registradas, en orden.
+    fn calls(&self) -> &[String];
+
+    /// Llamadas registradas desde `index`, para aislar un tick.
+    fn calls_since(&self, index: usize) -> Vec<String> {
+        self.calls().get(index..).unwrap_or(&[]).to_vec()
+    }
+}
+
 /// Actuador de pruebas: registra lo que haría y no toca el sistema.
 ///
 /// Estado inicial idéntico al oráculo: overlay Eco, brillo 50. Las llamadas se
@@ -445,14 +467,36 @@ impl DryRunActuator {
     }
 }
 
+impl PowerActuator for DryRunActuator {
+    fn set_overlay(&mut self, profile: PowerProfile) {
+        DryRunActuator::set_overlay(self, profile);
+    }
+
+    fn set_brightness(&mut self, percent: i32) {
+        DryRunActuator::set_brightness(self, percent);
+    }
+
+    fn actual_overlay(&self) -> Option<PowerProfile> {
+        DryRunActuator::actual_overlay(self)
+    }
+
+    fn brightness(&self) -> i32 {
+        DryRunActuator::brightness(self)
+    }
+
+    fn calls(&self) -> &[String] {
+        DryRunActuator::calls(self)
+    }
+}
+
 /// El gobernador: máquina de estados que decide el perfil de energía en cada tick.
 ///
 /// Port de `Governor.cs`. Determinista: misma configuración, misma secuencia de
 /// sensores y mismo reloj producen la misma secuencia de decisiones.
-pub struct Governor {
+pub struct Governor<A: PowerActuator = DryRunActuator> {
     config: Config,
     mode: Mode,
-    actuator: DryRunActuator,
+    actuator: A,
     guard: FluidityGuard,
 
     current_profile: PowerProfile,
@@ -478,13 +522,21 @@ pub struct Governor {
     last_decision: Decision,
 }
 
-impl Governor {
+impl Governor<DryRunActuator> {
     /// Crea un gobernador con la configuración del corpus y el actuador `DryRun`.
     #[must_use]
     pub fn new(config: Config) -> Self {
+        Self::with_actuator(config, DryRunActuator::new())
+    }
+}
+
+impl<A: PowerActuator> Governor<A> {
+    /// Crea un gobernador con el actuador dado.
+    #[must_use]
+    pub fn with_actuator(config: Config, actuator: A) -> Self {
         Self {
             mode: Mode::Auto,
-            actuator: DryRunActuator::new(),
+            actuator,
             guard: FluidityGuard::with_config(&config),
             config,
             current_profile: PowerProfile::Eco,
@@ -840,14 +892,16 @@ impl Governor {
         self.drift_since = Some(now);
     }
 
-    /// Solo para pruebas: simula que otro programa cambió el overlay por fuera.
-    #[cfg(test)]
-    pub(crate) fn actuator_mut(&mut self) -> &mut DryRunActuator {
-        &mut self.actuator
-    }
-
     fn brightness_is_manual(&self, now: i128) -> bool {
         matches!(self.brightness_manual_until, Some(until) if now < until)
+    }
+}
+
+#[cfg(test)]
+impl Governor<DryRunActuator> {
+    /// Solo para pruebas: simula que otro programa cambió el overlay por fuera.
+    pub(crate) fn actuator_mut(&mut self) -> &mut DryRunActuator {
+        &mut self.actuator
     }
 }
 

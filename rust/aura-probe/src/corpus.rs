@@ -171,15 +171,21 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Modo desde la cadena del corpus; `None` si no es una conocida.
+    /// Modo desde una cadena; acepta los nombres del panel sin distinguir
+    /// mayúsculas y los valores numéricos del enum del oráculo.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "Auto" => Some(Self::Auto),
-            "Performance" => Some(Self::Performance),
-            "Eco" => Some(Self::Eco),
-            "Pause" => Some(Self::Pause),
-            _ => None,
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("Auto") || text == "0" {
+            Some(Self::Auto)
+        } else if text.eq_ignore_ascii_case("Performance") || text == "1" {
+            Some(Self::Performance)
+        } else if text.eq_ignore_ascii_case("Eco") || text == "2" {
+            Some(Self::Eco)
+        } else if text.eq_ignore_ascii_case("Pause") || text == "3" {
+            Some(Self::Pause)
+        } else {
+            None
         }
     }
 

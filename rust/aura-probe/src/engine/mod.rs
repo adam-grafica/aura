@@ -12,9 +12,13 @@
 #![forbid(unsafe_code)]
 
 pub mod governor;
+pub mod live;
 pub mod replay;
 pub mod sampler;
 
-pub use governor::{Decision, DryRunActuator, Fluidity, FluidityGuard, Governor, PowerProfile};
+pub use governor::{
+    Decision, DryRunActuator, Fluidity, FluidityGuard, Governor, PowerActuator, PowerProfile,
+};
+pub use live::LiveActuator;
 pub use replay::replay;
 pub use sampler::Sampler;

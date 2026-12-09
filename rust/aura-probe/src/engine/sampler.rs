@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::corpus::Config;
-use crate::engine::governor::{Governor, SAMPLER_INTERVAL_MS};
+use crate::corpus::{Config, Mode};
+use crate::engine::governor::{Governor, PowerActuator, SAMPLER_INTERVAL_MS};
 use crate::snapshot::Sensors;
 
 /// Estado publicado por el hilo de muestreo, accesible desde el daemon.
@@ -47,15 +47,26 @@ impl Sampler {
     /// Arranca el hilo de muestreo con una cadencia dada, en milisegundos.
     #[must_use]
     pub fn start_with(config: &Config, interval_ms: u64) -> Self {
+        Self::start_with_governor(Governor::new(config.clone()), interval_ms, None)
+    }
+
+    /// Arranca el hilo con un gobernador ya construido y un modo compartido opcional.
+    ///
+    /// El daemon usa esta variante para gobernar con `LiveActuator` y recibir los
+    /// cambios de modo del pipe. El hilo aplica el modo nuevo en la siguiente muestra.
+    #[must_use]
+    pub fn start_with_governor<A: PowerActuator + 'static>(
+        mut governor: Governor<A>,
+        interval_ms: u64,
+        shared_mode: Option<Arc<Mutex<Mode>>>,
+    ) -> Self {
         let state = Arc::new(Mutex::new(SampledState::default()));
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
 
-        let config = config.clone();
         let state_handle = Arc::clone(&state);
         let stop_handle = Arc::clone(&stop);
 
         let handle = thread::spawn(move || {
-            let mut governor = Governor::new(config);
             let mut reader = crate::sensors::SensorReader::new();
             reader.warmup();
 
@@ -70,8 +81,14 @@ impl Sampler {
                     break;
                 }
 
+                if let Some(shared) = &shared_mode {
+                    if let Ok(mode) = shared.lock() {
+                        governor.set_mode(*mode);
+                    }
+                }
+
                 let snapshot = reader.read();
-                let at_ns = epoch_ns();
+                let at_ns = crate::time::now_epoch_ns();
                 let decision = governor.tick(&snapshot, at_ns);
                 seq += 1;
 
@@ -102,6 +119,12 @@ impl Sampler {
     #[must_use]
     pub fn latest(&self) -> Option<SampledState> {
         self.state.lock().ok().map(|g| g.clone())
+    }
+
+    /// Estado compartido, para que el pipe lea la última muestra sin bloquear al hilo.
+    #[must_use]
+    pub fn handle(&self) -> Arc<Mutex<SampledState>> {
+        Arc::clone(&self.state)
     }
 
     /// Pide que el hilo termine y espera a que lo haga.
@@ -143,20 +166,6 @@ fn wait_until(stop: &(Mutex<bool>, Condvar), deadline: Instant) -> bool {
         };
     }
     !*stopped
-}
-
-/// Nanosegundos desde la época Unix, con la misma fuente que el oráculo.
-fn epoch_ns() -> i128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0i128, |elapsed| {
-            let nanos = elapsed.as_nanos();
-            if nanos > u128::from(u64::MAX) {
-                i128::MAX
-            } else {
-                i128::try_from(nanos).unwrap_or(i128::MAX)
-            }
-        })
 }
 
 #[cfg(test)]
