@@ -243,4 +243,185 @@ public class CorpusTests
         var error = Assert.Throws<InvalidDataException>(() => CorpusFormat.Load(path));
         Assert.Contains("versión", error.Message);
     }
+
+    [Fact]
+    public async Task Derive_ToAc_PreservesRecordedDecisionsWithZeroMismatches()
+    {
+        var clock = new SteppingClock();
+        var sensor = new ScriptedSensor(new[]
+        {
+            FakeSensor.Make(ac: true, brightness: 90, foregroundCpu: 12.34, totalCpu: 22.22, queueLength: 4.5, dpcPercent: 3.25),
+            FakeSensor.Make(ac: true, brightness: 80, totalCpu: 8, queueLength: 1, dpcPercent: 0.5),
+            FakeSensor.Make(ac: true, brightness: 90, temperature: 95)
+        });
+
+        var (capture, _) = await CaptureAsync(sensor, clock, samples: 3);
+        var acCorpus = new CorpusFile(capture.Header, capture.Samples);
+
+        var (derivedHeader, derivedSamples) = CorpusDeriver.Derive(acCorpus, PowerSource.Ac, "derivado a ac");
+
+        // Las 3 muestras siguen siendo AC (el origen ya era AC).
+        Assert.All(derivedSamples, s =>
+        {
+            Assert.NotNull(s.Sensors);
+            Assert.Equal(PowerSource.Ac, s.Sensors!.Source);
+        });
+
+        // La cabecera añadió la nota y no tocó el hash de configuración.
+        Assert.Equal("derivado a ac", derivedHeader.Notes);
+        Assert.Equal(acCorpus.Header.ConfigHash, derivedHeader.ConfigHash);
+        Assert.Equal(acCorpus.Header.Config, derivedHeader.Config);
+
+        // Guardado y verificado: 0 desaciertos (reproduce las decisiones grabadas).
+        var path = TempFile();
+        CorpusFormat.Save(path, derivedHeader, derivedSamples);
+        var verification = await CorpusVerifier.VerifyAsync(path);
+        Assert.True(verification.Passed);
+        Assert.Equal(3, verification.Samples);
+        Assert.Equal(0, verification.TotalMismatches);
+        Assert.Null(verification.FirstMismatch);
+    }
+
+    [Fact]
+    public async Task Derive_ToBattery_SetsAllSourcesToBatteryAndAddsNote()
+    {
+        var clock = new SteppingClock();
+        var sensor = new ScriptedSensor(new[]
+        {
+            FakeSensor.Make(ac: true, brightness: 90, foregroundCpu: 30, totalCpu: 40),
+            FakeSensor.Make(ac: true, brightness: 90, totalCpu: 5),
+            FakeSensor.Make(ac: true, brightness: 90, temperature: 95)
+        });
+
+        var (capture, _) = await CaptureAsync(sensor, clock, samples: 3);
+        var acCorpus = new CorpusFile(capture.Header, capture.Samples);
+
+        var (derivedHeader, derivedSamples) = CorpusDeriver.Derive(acCorpus, PowerSource.Battery, "derivado a batería");
+
+        // Las 3 muestras ahora son batería, con el resto de sensores intacto.
+        Assert.All(derivedSamples, s =>
+        {
+            Assert.NotNull(s.Sensors);
+            Assert.Equal(PowerSource.Battery, s.Sensors!.Source);
+        });
+        // Los valores de brillo no cambiaron: solo la fuente.
+        Assert.Equal(capture.Samples[0].Sensors!.BrightnessPercent, derivedSamples[0].Sensors!.BrightnessPercent);
+        Assert.Equal(capture.Samples[0].At, derivedSamples[0].At);
+        Assert.Equal(capture.Samples[0].Input.Mode, derivedSamples[0].Input.Mode);
+
+        // La cabecera añadió la nota sin tocar el hash.
+        Assert.Equal("derivado a batería", derivedHeader.Notes);
+        Assert.Equal(acCorpus.Header.ConfigHash, derivedHeader.ConfigHash);
+    }
+
+    [Fact]
+    public async Task Derive_AppendsToExistingNotesInsteadOfReplacing()
+    {
+        var clock = new SteppingClock();
+        var sensor = new ScriptedSensor(new[] { FakeSensor.Make(ac: true, brightness: 90) });
+        var (capture, _) = await CaptureAsync(sensor, clock, samples: 1);
+        var acCorpus = new CorpusFile(capture.Header with { Notes = "nota original" }, capture.Samples);
+
+        var (derivedHeader, _) = CorpusDeriver.Derive(acCorpus, PowerSource.Battery, "derivado");
+        Assert.Equal("nota original · derivado", derivedHeader.Notes);
+    }
+
+    [Fact]
+    public async Task Derive_WithBatteryPercent_ForcesBatteryLevelOnAllSamples()
+    {
+        var clock = new SteppingClock();
+        var sensor = new ScriptedSensor(new[]
+        {
+            FakeSensor.Make(ac: true, battery: 80),
+            FakeSensor.Make(ac: true, battery: 80)
+        });
+
+        var (capture, _) = await CaptureAsync(sensor, clock, samples: 2);
+        var acCorpus = new CorpusFile(capture.Header, capture.Samples);
+
+        var options = new CorpusDeriver.DeriveOptions { BatteryPercent = 5 };
+        var (_, derived) = CorpusDeriver.Derive(acCorpus, PowerSource.Battery, "critico", options);
+
+        Assert.All(derived, s =>
+        {
+            Assert.NotNull(s.Sensors);
+            Assert.Equal(5, s.Sensors!.BatteryPercent);
+        });
+    }
+
+    [Fact]
+    public async Task Derive_WithIdleSeconds_ForcesIdleTimeOnAllSamples()
+    {
+        var clock = new SteppingClock();
+        var sensor = new ScriptedSensor(new[]
+        {
+            FakeSensor.Make(ac: true, battery: 80)
+        });
+
+        var (capture, _) = await CaptureAsync(sensor, clock, samples: 1);
+        var acCorpus = new CorpusFile(capture.Header, capture.Samples);
+
+        var options = new CorpusDeriver.DeriveOptions { IdleSeconds = 200 };
+        var (_, derived) = CorpusDeriver.Derive(acCorpus, PowerSource.Battery, "inactivo", options);
+
+        Assert.All(derived, s =>
+        {
+            Assert.NotNull(s.Sensors);
+            Assert.Equal(200.0, s.Sensors!.IdleSeconds);
+        });
+    }
+
+    [Fact]
+    public async Task Derive_WithThermal_SetsThermalThrottleBitsAndTemperature()
+    {
+        var clock = new SteppingClock();
+        var sensor = new ScriptedSensor(new[]
+        {
+            FakeSensor.Make(ac: true, battery: 80, temperature: 40)
+        });
+
+        var (capture, _) = await CaptureAsync(sensor, clock, samples: 1);
+        var acCorpus = new CorpusFile(capture.Header, capture.Samples);
+
+        var options = new CorpusDeriver.DeriveOptions { Thermal = true };
+        var (_, derived) = CorpusDeriver.Derive(acCorpus, PowerSource.Battery, "termico", options);
+
+        Assert.All(derived, s =>
+        {
+            Assert.NotNull(s.Sensors);
+            Assert.Equal(95.0, s.Sensors!.TemperatureC);
+            Assert.True(s.Sensors.ThrottleKnown);
+            Assert.True(((s.Sensors.ThrottleReasons ?? 0) & 0x01u) != 0, "bit térmico 0x01 presente");
+        });
+    }
+
+    [Fact]
+    public async Task Derive_WithNullOptions_IsIdenticalToDefault()
+    {
+        var clock = new SteppingClock();
+        var sensor = new ScriptedSensor(new[] { FakeSensor.Make(ac: true, battery: 80) });
+        var (capture, _) = await CaptureAsync(sensor, clock, samples: 1);
+        var acCorpus = new CorpusFile(capture.Header, capture.Samples);
+
+        var (_, noOptions) = CorpusDeriver.Derive(acCorpus, PowerSource.Battery, "a");
+        var (_, withNullOptions) = CorpusDeriver.Derive(acCorpus, PowerSource.Battery, "a", null);
+
+        Assert.Equal(noOptions[0].Sensors, withNullOptions[0].Sensors);
+        var d1 = noOptions[0].Decision!;
+        var d2 = withNullOptions[0].Decision!;
+        Assert.Equal(d1.Mode, d2.Mode);
+        Assert.Equal(d1.Profile, d2.Profile);
+        Assert.Equal(d1.DesiredProfile, d2.DesiredProfile);
+        Assert.Equal(d1.Fluidity, d2.Fluidity);
+        Assert.Equal(d1.BrightnessTarget, d2.BrightnessTarget);
+        Assert.Equal(d1.BrightnessApplied, d2.BrightnessApplied);
+        Assert.Equal(d1.BrightnessManual, d2.BrightnessManual);
+        Assert.Equal(d1.EcoQosEnabled, d2.EcoQosEnabled);
+        Assert.Equal(d1.EcoQosUnderPressure, d2.EcoQosUnderPressure);
+        Assert.Equal(d1.BoostWanted, d2.BoostWanted);
+        Assert.Equal(d1.BoostLevel, d2.BoostLevel);
+        Assert.Equal(d1.HibernateRequested, d2.HibernateRequested);
+        Assert.Equal(d1.Reason, d2.Reason);
+        Assert.Equal(d1.ActuatorCalls, d2.ActuatorCalls);
+    }
 }

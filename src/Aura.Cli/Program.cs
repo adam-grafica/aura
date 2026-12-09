@@ -1335,7 +1335,55 @@ internal static class Program
         var from = ValueOf(flags, "--from");
         if (from is not null)
         {
-            if (!HasFlag(flags, "--verify")) return Usage("corpus --from <ruta> --verify");
+            var derive = ValueOf(flags, "--derive");
+            if (derive is not null)
+            {
+                var usage = "corpus --from <ruta> --derive battery|ac [--battery <n>] [--idle <seg>] [--thermal] --out <ruta>";
+                var derivedOutPath = ValueOf(flags, "--out");
+                if (derivedOutPath is null) return Usage("corpus --from <ruta> --derive battery|ac [--battery <n>] [--idle <seg>] [--thermal] --out <ruta>");
+
+                if (!Enum.TryParse<PowerSource>(derive, ignoreCase: true, out var target))
+                    return Usage(usage);
+
+                var battery = ValueOf(flags, "--battery");
+                int? batteryPercent = null;
+                if (battery is not null)
+                {
+                    if (!int.TryParse(battery, out var batteryValue) || batteryValue is < 0 or > 100)
+                        return Usage(usage);
+                    batteryPercent = batteryValue;
+                }
+
+                var idle = ValueOf(flags, "--idle");
+                double? idleSeconds = null;
+                if (idle is not null)
+                {
+                    if (!double.TryParse(idle, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var idleValue)
+                        || idleValue < 0)
+                        return Usage(usage);
+                    idleSeconds = idleValue;
+                }
+
+                var thermal = HasFlag(flags, "--thermal");
+
+                var options = new CorpusDeriver.DeriveOptions
+                {
+                    BatteryPercent = batteryPercent,
+                    IdleSeconds = idleSeconds,
+                    Thermal = thermal
+                };
+
+                var corpus = CorpusFormat.Load(from);
+                var note = $"Derivado de {Path.GetFileName(from)} a {target}";
+                var (derivedHeader, derivedSamples) = CorpusDeriver.Derive(corpus, target, note, options);
+                CorpusFormat.Save(derivedOutPath, derivedHeader, derivedSamples);
+
+                Console.WriteLine($"Aura corpus · {derivedSamples.Count} muestras derivadas a {target}");
+                Console.WriteLine($"  archivo: {derivedOutPath}");
+                return 0;
+            }
+
+            if (!HasFlag(flags, "--verify")) return Usage("corpus --from <ruta> --verify | corpus --from <ruta> --derive battery|ac --out <ruta>");
 
             var verification = await CorpusVerifier.VerifyAsync(from);
             if (HasFlag(flags, "--json"))
