@@ -18,6 +18,7 @@ path = "src/main.rs"
 # API oficial de Windows (proyección generada desde win32metadata).
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
+    "Win32_System_Registry",
     "Win32_Security",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Storage_FileSystem",
@@ -35,6 +36,12 @@ windows = { version = "0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+[target.'cfg(windows)'.dependencies]
+windows-powrprof = { version = "0.1.0", path = "vendor/windows-powrprof" }
+
+
+
 
 # Sin serde/serde_json: el JSON se escribe a mano (esquema fijo). Medido: serde añade
 # ~38 KB de binario y ~0,5 MB de pico sin aportar nada a un objeto de 16 campos.

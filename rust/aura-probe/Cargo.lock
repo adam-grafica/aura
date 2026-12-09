@@ -30,6 +30,7 @@ dependencies = [
  "criterion",
  "proptest",
  "windows",
+ "windows-powrprof",
 ]
 
 [[package]]
@@ -854,6 +855,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d54e417b9761be91da0ab663a5e393e9e54820e55fa9a1d902b978bda3a71ba"
 dependencies = [
  "windows-core",
+]
+
+[[package]]
+name = "windows-powrprof"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

@@ -1,0 +1,13 @@
+[package]
+name = "windows-powrprof"
+version = "0.1.0"
+edition = "2021"
+description = "FFI bindings para powrprof.dll (PowerSetActiveOverlayScheme y derivados)"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101.0"
+features = []

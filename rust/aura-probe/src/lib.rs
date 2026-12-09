@@ -11,6 +11,7 @@
 //! El contrato de salida es el mismo bloque `sensors` de `SensorSnapshot` del oráculo .NET:
 //! si un campo cambia de tipo o de significado, la paridad está rota.
 
+pub mod actuators;
 pub mod corpus;
 pub mod engine;
 pub mod json;
