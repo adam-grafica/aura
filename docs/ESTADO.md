@@ -161,16 +161,22 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 
 ### 6.1 Puerta formal de R4 (ventana coordinada)
 
-R4 está implementada, pero la puerta de la hoja de ruta exige:
+**Ventana ejecutada el 2026-12-10.** El informe con horas, comandos y evidencias está en
+[`docs/reports/2026-12-10-r4-ventana.md`](reports/2026-12-10-r4-ventana.md).
 
-1. El **panel WPF actual** funciona contra el daemon Rust sin cambios.
-2. **Reinicio real** probado: matar el daemon, la tarea lo levanta, estado consistente.
-3. Ruta `--apply` real con boost sobre el primer plano.
-4. `capture → cambiar → restore` con respaldo previo del snapshot.
-
-No se puede hacer mientras el producto instalado está activo. Requiere detener la tarea,
-respaldar `snapshot.json` y restaurar después. El guion completo, con respaldo, rollback y
-criterios de aborto, está en [`docs/R4-VENTANA.md`](R4-VENTANA.md).
+- El panel WPF no elevado habla con el daemon Rust: 22 campos, modos Performance/Eco/Auto,
+  reconexión y bandeja. La DACL del pipe funciona entre daemon elevado y panel normal.
+- El boost real es prioridad de proceso (`AboveNormal`), no una solicitud de energía; el
+  guion pedía `powercfg /requests` y se corrigió.
+- El modo cambia overlay, brillo y prioridad; el GUID del plan base sigue siendo Aura Dynamic.
+- **Hueco abierto:** el daemon Rust no reactiva el plan base Aura tras un cambio externo.
+  `PowerSetActiveScheme` existe en `actuators/snapshot.rs`, pero ningún camino del daemon lo
+  llama; el .NET sí lo hace al arrancar. Es requisito para R8.
+- Reversión destructiva: plan original + brillo 50 → snapshot restaurado → brillo 90, pero el
+  plan base no volvió a Aura con el daemon. El rollback al .NET devolvió plan Aura, brillo 90
+  y snapshot intacto.
+- **Pendiente:** reinicio real para verificar el disparador de logon. El guion y sus criterios
+  corregidos están en [`docs/R4-VENTANA.md`](R4-VENTANA.md).
 
 ### 6.2 R5 — sombra de 72 h
 

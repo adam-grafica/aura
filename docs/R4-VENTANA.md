@@ -1,7 +1,7 @@
 # Ventana de validación R4 — guion de ejecución
 
-Estado: **programada**, no ejecutada. Este documento es el plan para cerrar la puerta formal
-de R4 sin improvisar. Requiere una consola elevada y 45–60 minutos sin trabajo crítico.
+Estado: **ejecutada el 2026-12-10**; reinicio real pendiente. Resultados, horas y evidencias en
+[`docs/reports/2026-12-10-r4-ventana.md`](reports/2026-12-10-r4-ventana.md).
 
 ## 1. Precondiciones
 
@@ -77,11 +77,12 @@ Start-Process 'C:\Program Files\Aura\panel\Aura.App.exe'
 Comprobar en el panel:
 
 1. Estado, batería, CPU, cola, plan y modo coinciden con `status`.
-2. Cambiar a **Performance**, **Eco** y **Auto**; el daemon registra el cambio y el plan de
-   energía cambia (`powercfg /getactivescheme`).
-3. `--apply` con boost: `powercfg /requests` debe mostrar la solicitud de Aura mientras el
-   modo lo pida.
-4. Cerrar el panel y reabrirlo: reconecta sin reiniciar el daemon.
+2. Cambiar a **Performance**, **Eco** y **Auto**; el daemon registra el cambio y aplica el
+   overlay. El GUID del plan base sigue siendo Aura Dynamic: el modo no lo cambia.
+3. `--apply` con boost: el diario debe registrar `Primer plano priorizado (PID …, AboveNormal)`;
+   `powercfg /requests` solo muestra el modo remoto, porque el boost es prioridad de proceso.
+4. Cerrar el panel y reabrirlo: reconecta sin reiniciar el daemon. Para sondear el pipe desde
+   un script, cierra antes el panel: el servidor atiende a un solo cliente.
 5. El icono de bandeja abre/cierra el panel y permite cambiar de modo.
 
 ## 6. Reinicio real
@@ -122,10 +123,11 @@ Si el snapshot no restaura o el producto no arranca, usar el instalador y el res
 ## 9. Criterios de éxito
 
 - El panel WPF muestra y cambia los 22 campos servidos por el daemon Rust.
-- Los modos cambian el plan y `powercfg /requests` refleja las solicitudes.
+- Los modos cambian overlay, brillo y prioridad; el plan base sigue en Aura Dynamic.
 - El reinicio deja el producto .NET funcionando y el snapshot intacto.
-- La reversión devuelve exactamente los valores del respaldo.
-- El daemon Rust no deja el plan Aura ni el overlay huérfanos al salir.
+- La reversión devuelve brillo y snapshot; **falta que el daemon Rust reactive el plan base**.
+- La parada limpia libera boost, pipe y mutex; el plan/overlay del producto permanecen y el
+  rollback los restaura. No se consideran huérfanos mientras Aura esté instalada.
 
 ## 10. Criterios de aborto
 
