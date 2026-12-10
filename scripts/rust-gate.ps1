@@ -11,6 +11,13 @@
 # inestable en 1.95.0, así que no compila con el toolchain del proyecto. En su lugar se comprueba
 # el número de dependencias de ejecución, que es la regla que de verdad queremos proteger.
 
+# El último paso compila release y mide el presupuesto del daemon (30 s);
+# -SkipBudget lo omite para iteraciones rápidas.
+param(
+    # Omite la medición de memoria para iteraciones rápidas; la puerta completa la incluye.
+    [switch]$SkipBudget
+)
+
 $ErrorActionPreference = 'Stop'
 
 $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
@@ -63,6 +70,35 @@ try {
         @{ Name = 'vulnerables';    Cmd = { & $audit audit --quiet } },
         @{ Name = 'politica';       Cmd = { & $deny check } }
     )
+
+    if (-not $SkipBudget) {
+        $steps += @{ Name = 'presupuesto del daemon'; Cmd = {
+                $repo = Split-Path -Parent $PSScriptRoot
+                $budget = Join-Path $repo 'scripts\daemon-budget.ps1'
+                $exe = Join-Path $crate 'target\release\aura-probe.exe'
+                $json = Join-Path $env:TEMP ('aura-gate-budget-' + [guid]::NewGuid().ToString('N') + '.json')
+
+                & $cargo build --release
+                if ($LASTEXITCODE -ne 0) { return }
+
+                & pwsh -NoProfile -ExecutionPolicy Bypass -File $budget -Seconds 30 -Runs 1 -Exe $exe -OutFile $json -Quiet
+                if ($LASTEXITCODE -ne 0) { return }
+
+                $data = Get-Content $json -Raw | ConvertFrom-Json
+                $run = if ($data -is [array]) { $data[0] } else { $data }
+                Remove-Item -Force $json -ErrorAction SilentlyContinue
+
+                Write-Host ("WS={0} MB  privado={1} MB  handles={2}  hilos={3}  modulos={4}" -f $run.wsMb, $run.privateMb, $run.handles, $run.threads, $run.modules)
+
+                $fail = $false
+                if ($run.wsMb -gt 20) { Write-Host 'FALLO: working set > 20 MB'; $fail = $true }
+                if ($run.privateMb -gt 9) { Write-Host 'FALLO: memoria privada > 9 MB'; $fail = $true }
+                if ($run.handles -gt 280) { Write-Host 'FALLO: handles > 280'; $fail = $true }
+                if ($run.threads -gt 14) { Write-Host 'FALLO: hilos > 14'; $fail = $true }
+                if ($run.modules -gt 45) { Write-Host 'FALLO: modulos > 45'; $fail = $true }
+                $global:LASTEXITCODE = if ($fail) { 1 } else { 0 }
+            } }
+    }
 
     foreach ($step in $steps) {
         Write-Host ('== ' + $step.Name)

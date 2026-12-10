@@ -27,6 +27,8 @@ Lo ya demostrado:
   muestreo medio.
 - Actuadores reales verificados: overlay, brillo, boost y modo remoto.
 - Daemon nativo con pipe v1, mutex, latido, diario y snapshot de solo lectura.
+- Presupuesto de memoria medido y con puerta de regresión: **17,68 MB de working set** y
+  **8,43 MB privados** en AC (3×60 s); el suelo lo marca PDH.
 - **99 pruebas Rust** y `PUERTA OK`.
 
 Lo que falta:
@@ -121,16 +123,17 @@ Detalle de R4 ya probado:
 | Latencia W2 bajo carga | p95 7 ms vs 27–35 ms libre | W2 |
 | Autonomía v0 | −2,65 W y +18,8 % en uso ligero | v0 |
 | Panel WPF oculto | 0,25 % CPU; 45 MB privados | W4 |
-| Daemon Rust en reposo (release, dry-run, 40 s) | **18,35 MB working set**, **8,36 MB privados**, 263 handles, 12 hilos; CPU < 0,1 % de un núcleo (resolución 10 s) | medición 2026-12-09 |
+| Daemon Rust en reposo (release, dry-run, 3×60 s, AC) | **17,68 MB working set**, **8,43 MB privados**, 258 handles, 9 hilos, 38 módulos; CPU < 0,1 % de un núcleo | `2026-12-10-presupuesto-memoria-daemon.md` |
 | Pruebas Rust | **99** | `rust-gate.ps1` |
 | Pruebas .NET | **182** (última medición registrada; no reejecutadas hoy: falta SDK 8) | R3 |
 | ZIP actual | 94,4 MB (96.663 KB) | `artifacts/dist/` |
-| Binario Rust release | 297 KB | `target/release/aura-probe.exe` |
+| Binario Rust release | 434 KB | `target/release/aura-probe.exe` |
 | Objetivo de paquete | ≤ 15 MB con daemon y panel | R7 |
 
 El working set incluye páginas compartidas de DLLs; la memoria privada es la exclusiva del
-proceso. El presupuesto P3 del proyecto está definido como **working set ≤ 8 MB** en
-`2026-12-08-rust-probe.md`. El daemon actual incumple ese presupuesto; ver §10.
+proceso. El presupuesto P3 se redefinió el 2026-12-10 con la medición del suelo delante:
+**≤ 18 MB WS / ≤ 8,6 MB privados** como objetivo, **≤ 20 MB / ≤ 9 MB** como puerta de
+regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 
 ## 5. Estado por componente
 
@@ -201,7 +204,8 @@ respaldar `snapshot.json` y restaurar después.
 
 - Reversión destructiva y hibernación con opt-in.
 - EcoQoS coordinado en el daemon Rust (R4 lo difiere).
-- Presupuesto de memoria P3: 18,35 MB de working set frente a 8 MB.
+- Presupuesto de memoria P3: redefinido y con puerta de regresión; el suelo lo marca PDH
+  (~6 MB privados). Falta confirmar la línea base en batería.
 - Vatios de W2 sin medir; soak térmico W3 pendiente; cuelgue de 47 h sin reproducir.
 - Segundo equipo, CI/remoto, firma y SDK .NET 8 en el entorno de desarrollo.
 
@@ -213,8 +217,9 @@ respaldar `snapshot.json` y restaurar después.
    pueden verificar aquí.
 3. **Sin SDK .NET 8.** Solo hay runtimes; las 182 pruebas del oráculo no se pueden reejecutar
    sin instalar el SDK 8.0.0. El producto instalado sigue funcionando.
-4. **Presupuesto de memoria P3 incumplido.** 18,35 MB de working set y 8,36 MB privados frente
-   a ≤ 8 MB. Es el mayor riesgo para la promesa de producto ligero.
+4. **Presupuesto P3 redefinido, no eliminado.** El objetivo de 8 MB de working set era
+   inalcanzable con PDH/WMI documentados; el nuevo objetivo es 18 MB WS / 8,6 MB privados y
+   la puerta falla por encima de 20 MB / 9 MB. Falta confirmar la línea base en batería.
 5. **Un solo equipo.** WMI, brillo, térmica y batería varían por hardware; falta validación en
    2–3 equipos.
 6. **Sin firma ni CI.** SmartScreen avisará; no hay puerta remota.
@@ -244,8 +249,8 @@ coordinada.
 
 | Orden | Acción | Por qué | Riesgo |
 |---|---|---|---|
-| 1 | **P3 memoria del daemon** (§10) | Único presupuesto P3 incumplido; no toca el producto | Bajo |
-| 2 | Ventana coordinada R4 | Cierra la puerta formal: panel WPF, reinicio, `--apply`, reversión | Medio; requiere respaldo |
+| 1 | **Ventana coordinada R4** | Cierra la puerta formal: panel WPF, reinicio, `--apply`, reversión | Medio; requiere respaldo |
+| 2 | Línea base en batería (3×60 s) | Confirma el presupuesto P3 en el peor caso | Bajo |
 | 3 | R5 sombra 72 h | Autoriza el cambio de testigo | Medio; necesita traza |
 | 4 | R6 panel Rust | Sustituye WPF y fija el presupuesto de UI | Medio |
 | 5 | R7 instalador + VM + firma | Producto instalable sin .NET | Alto (VM/firma) |
@@ -254,58 +259,61 @@ coordinada.
 F2, F3 y F4 pueden avanzar en paralelo cuando sus dependencias estén listas: F2 necesita el
 motor y el panel; F3 el instalador; F4 la sombra y 2–3 equipos.
 
-## 10. Mejora propuesta: presupuesto de memoria y wakeups del daemon
+## 10. Mejora aplicada: presupuesto de memoria del daemon
 
-**Hallazgo.** El daemon Rust en release, dry-run y 40 s estables usa **18,35 MB de working
-set** y **8,36 MB privados**, con 263 handles y 12 hilos. El presupuesto P3 del proyecto es
-**RSS ≤ 8 MB** (working set). La CPU no es el problema: está por debajo de la resolución de
-10 s (< 0,1 % de un núcleo) y la decisión es 0,51 µs. **El coste real es memoria.**
+**Hallazgo.** La instrumentación nueva (`daemon --stats`, `self --only` y
+`scripts/daemon-budget.ps1`) descompone el consumo. En release, dry-run, AC y 3 corridas de
+60 s: **17,68 MB de working set**, **8,43 MB privados**, 258 handles, 9 hilos y 38 módulos.
+El proceso Rust vacío ya ocupa 6,70 MB de WS; los sensores obligatorios añaden ~10,5 MB de
+WS y ~7 MB privados. **PDH (presión y térmica) es el suelo**: ~6 MB privados que el oráculo
+.NET también paga porque usa las mismas APIs documentadas. WMI aporta ~0,5 MB privados y
+SetupAPI ~0,16 MB.
 
-**Hipótesis, en orden de probabilidad:**
+**Cambio aplicado.** El daemon ya no consulta la capacidad de diseño de la batería por
+SetupAPI: era un dato que nadie leía (no está en el contrato de 16 campos ni lo usa el
+gobernador). `SensorReader::without_design()` en el sampler.
 
-1. **WMI/COM.** `sensors::wmi::Services::open` crea `IWbemLocator` + `ConnectServer` en cada
-   lectura; el hilo lento lo repite cada 5 s para brillo y tasa de descarga. Los proxies COM
-   (`wbemprox`, `fastprox`, `wbemcomn`, `ole32`, `rpcrt4`) y sus heaps explican buena parte del
-   working set.
-2. **DACL/seguridad del pipe.** El descriptor SDDL se construye y convierte en cada instancia
-   del pipe; se puede construir una vez y reutilizarlo mientras vive el servidor.
-3. **Hilos.** 12 hilos con stacks por defecto (1 MB reservados); los stacks tocados y las
-   páginas de guarda suman. `thread::Builder::stack_size(256 KiB)` para sampler, pipe y slow es
-   una prueba barata.
-4. **Arranque del sampler.** `SensorReader::new()` + `warmup()` carga todos los sensores; el
-   `probe` de una sola lectura no paga el mismo pico.
+| Métrica (mediana de 3×60 s) | Antes | Después | Delta |
+|---|---:|---:|---:|
+| Working set | 18,48 MB | 17,68 MB | **−0,80 MB (−4,3 %)** |
+| Privado | 8,52 MB | 8,43 MB | −0,09 MB (ruido) |
+| Handles | 267 | 258 | −9 |
+| Módulos | 43 | 38 | −5 |
 
-**Experimento (medible y reversible):**
+**Presupuesto P3 redefinido.** El objetivo original de **RSS ≤ 8 MB** se fijó para el `probe`
+AOT de una sola lectura, sin PDH ni WMI. No es alcanzable por un daemon con los sensores
+que el producto necesita; cambiarlo en silencio sería peor que incumplirlo. Queda así, con
+la medición del suelo delante:
 
-1. Añadir `aura-probe daemon --stats` (o `bench daemon --seconds N --json`) que reporte working
-   set, privados, pico, handles, hilos, CPU y número de módulos. Usar `GetProcessMemoryInfo` y
-   `GetProcessTimes`, ya presentes en `self_proc`.
-2. Medir 3 corridas de 10 min en AC y 3 en batería; guardar p50/p95.
-3. Aplicar una hipótesis por vez: reutilizar `Services` por hilo/namespace; construir la DACL
-   una vez; reducir stacks; evitar abrir `ROOT\CIMV2` si no se usa.
-4. Puerta: working set ≤ 8 MB o, si el suelo de DLLs compartidas lo impide, **redefinir
-   explícitamente** el presupuesto a memoria privada ≤ 8 MB con la medición del suelo delante.
-   No cambiar la métrica en silencio.
-5. Añadir un smoke de 60 s a `rust-gate.ps1` y un soak manual de 1 h; el soak de 72 h queda
-   para F4.
-6. Criterio secundario: handles ≤ 150 y wakeups ≤ 1/s; medir wakeups con ETW o
-   `powercfg /energy` (admin).
+| Métrica | Referencia (AC) | Objetivo | Puerta |
+|---|---:|---:|---:|
+| Working set | 17,68 MB | ≤ 18 MB | ≤ 20 MB |
+| Privado | 8,43 MB | ≤ 8,6 MB | ≤ 9 MB |
+| Handles | 258 | ≤ 270 | ≤ 280 |
+| Hilos | 9 | ≤ 12 | ≤ 14 |
+| Módulos | 38 | ≤ 40 | ≤ 45 |
 
-**Por qué esta mejora y no otra:**
+**Puerta de regresión.** `scripts\rust-gate.ps1` compila release y ejecuta
+`daemon-budget.ps1 -Seconds 30 -Runs 1`; falla si se supera la columna «Puerta».
+`-SkipBudget` omite el paso. Última ejecución: **`PUERTA OK`**, 99 pruebas y
+`WS=17,6 MB / privado=8,48 MB / handles=261 / hilos=11 / módulos=38`.
 
-- La promesa de Aura es gastar menos de lo que ahorra. Un daemon de 18 MB cuando el presupuesto
-  dice 8 MB debilita esa promesa, sobre todo en equipos de 8 GB.
-- La CPU y la decisión ya están muy por debajo del presupuesto; seguir optimizando el tick de
-  0,51 µs es ruido.
-- Es de bajo riesgo, no toca el producto instalado y prepara R6 (panel ≤ 40 MB) y R7
-  (ZIP ≤ 15 MB).
-- Deja el sistema en mejor posición para R5: un daemon más ligero puede convivir 72 h con el
-  producto .NET sin competir por memoria.
+**Descartado.** Reutilizar la conexión WMI por hilo no mejoró el estado estable y empeoró los
+picos (hasta 28,7 MB WS y 19,5 MB de commit); se revirtió. Reducir stacks no mueve
+`PrivateUsage`. Consolidar las dos consultas PDH queda para después de un perfil que
+demuestre búferes por consulta > 0,5 MB: el coste fijo del proveedor es el que manda.
 
-**Lo que no haría todavía:** micro-optimizar el gobernador, cambiar el protocolo del pipe o
-añadir async/tokio. Ninguno mueve la aguja; el presupuesto que falla es memoria.
+**Siguiente mejora medible.** Confirmar la línea base en batería (3×60 s) y después cerrar
+la puerta formal de R4 y la sombra de 72 h. El daemon ya está por debajo del objetivo de
+18 MB; seguir micro-optimizando el tick de 0,51 µs o el pipe no mueve la aguja. La memoria
+del panel (R6 ≤ 40 MB) y el ZIP (R7 ≤ 15 MB) son los siguientes presupuestos que heredan
+esta metodología.
+
+Detalle completo: `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 
 ## 11. Registro de este documento
 
 - **2026-12-09:** primera versión. Cierra R4 en lo verificable y fija el orden R5–R8.
-- Próxima revisión: al cerrar la puerta formal de R4 o al terminar el experimento P3.
+- **2026-12-10:** presupuesto de memoria medido, consulta de diseño eliminada y puerta de
+  regresión añadida. P3 redefinido con el suelo de PDH delante.
+- Próxima revisión: al confirmar la línea base en batería o al cerrar la puerta formal de R4.

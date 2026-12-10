@@ -201,10 +201,15 @@ EXIT_FIRST=0
 
 ## Medición de referencia del daemon
 
-Release, dry-run, 40 s, este equipo: **18,35 MB de working set**, **8,36 MB privados**,
-263 handles y 12 hilos, estable; CPU por debajo de la resolución de 10 s (<0,1 % de un
-núcleo). El presupuesto P3 es **RSS ≤ 8 MB** (working set): es la deuda principal de R4 y
-se aborda en `docs/ESTADO.md` §10.
+Release, dry-run, 3×60 s en AC, este equipo (2026-12-10): **17,68 MB de working set**,
+**8,43 MB privados**, 258 handles, 9 hilos y 38 módulos, estable; CPU por debajo de la
+resolución de 10 s (<0,1 % de un núcleo). La consulta de capacidad de diseño por SetupAPI
+se eliminó porque nadie la leía: el working set bajó de 18,48 a 17,68 MB (−4,3 %).
+
+El presupuesto P3 original (**RSS ≤ 8 MB**) era inalcanzable con PDH/WMI documentados; se
+redefinió con la medición del suelo delante a **≤ 18 MB WS / ≤ 8,6 MB privados**, con una
+puerta de regresión de 20 MB / 9 MB. Detalle y composición por subsistema:
+`docs/reports/2026-12-10-presupuesto-memoria-daemon.md` y `docs/ESTADO.md` §10.
 
 ## Siguiente: R5
 

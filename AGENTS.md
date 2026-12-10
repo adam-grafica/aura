@@ -95,8 +95,9 @@ Pipeline por PR: `fmt` → `clippy -D warnings` → `nextest` → doctests → `
 release, con `Swatinem/rust-cache` y Dependabot/Renovate.
 
 **Realidad:** el repositorio todavía no tiene remoto, así que no hay CI ejecutándose. Las mismas
-puertas se corren en local con `scripts\rust-gate.ps1` (existe desde R1). No se afirma "CI verde"
-si no hay CI.
+puertas se corren en local con `scripts\rust-gate.ps1` (existe desde R1) e incluyen el
+presupuesto de memoria del daemon (`scripts\daemon-budget.ps1`). No se afirma "CI verde" si no
+hay CI.
 
 ## PROCESO DE TRABAJO
 

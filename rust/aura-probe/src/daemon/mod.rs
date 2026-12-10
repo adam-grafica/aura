@@ -35,7 +35,7 @@ use crate::engine::governor::{
 };
 use crate::engine::live::LiveActuator;
 use crate::engine::sampler::{SampledState, Sampler};
-use crate::sensors::battery;
+use crate::sensors::{battery, self_proc};
 
 use self::heartbeat::Heartbeat;
 use self::journal::Journal;
@@ -60,6 +60,8 @@ pub struct DaemonOptions {
     pub apply: bool,
     /// Duración máxima para pruebas; `None` en producción.
     pub run_for: Option<Duration>,
+    /// Imprimir el consumo del proceso cada segundo (línea `stats` en JSON).
+    pub stats: bool,
 }
 
 impl DaemonOptions {
@@ -72,6 +74,7 @@ impl DaemonOptions {
             data_dir: default_data_dir(),
             apply,
             run_for: None,
+            stats: false,
         }
     }
 }
@@ -252,10 +255,18 @@ fn run_inner<A: PowerActuator + 'static>(
 
         heartbeat.beat("reconcile");
 
+        if options.stats {
+            print_stats(started);
+        }
+
         let remaining = options.run_for.map_or(Duration::from_secs(1), |limit| {
             limit.saturating_sub(elapsed)
         });
         std::thread::sleep(remaining.min(Duration::from_secs(1)));
+    }
+
+    if options.stats {
+        print_stats(started);
     }
 
     server.stop();
@@ -265,6 +276,23 @@ fn run_inner<A: PowerActuator + 'static>(
     sampler.stop();
     journal.write("Aura daemon detenido.");
     Ok(DaemonExit::Stopped)
+}
+
+/// Escribe una línea JSON con el consumo del proceso, para `daemon --stats`.
+///
+/// Va a la salida estándar, no al diario: es una herramienta de medición y no
+/// debe quedar registrada en el producto.
+fn print_stats(started: Instant) {
+    use std::io::Write as _;
+
+    let uptime_ms = started.elapsed().as_millis();
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(
+        out,
+        "{{\"stats\":{{\"uptimeMs\":{uptime_ms},\"proc\":{}}}}}",
+        self_proc::read().to_json()
+    );
+    let _ = out.flush();
 }
 
 /// Aplica o suelta el boost del primer plano según la última decisión.
@@ -406,6 +434,7 @@ mod tests {
             data_dir: std::env::temp_dir().join(unique("aura-daemon")),
             apply: false,
             run_for: Some(Duration::from_millis(1_500)),
+            stats: false,
         }
     }
 

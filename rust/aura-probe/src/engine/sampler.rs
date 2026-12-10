@@ -67,7 +67,9 @@ impl Sampler {
         let stop_handle = Arc::clone(&stop);
 
         let handle = thread::spawn(move || {
-            let mut reader = crate::sensors::SensorReader::new();
+            // La capacidad de diseño no forma parte del contrato de sensores; el daemon
+            // no la usa y evita cargar SetupAPI en el arranque.
+            let mut reader = crate::sensors::SensorReader::without_design();
             reader.warmup();
 
             let interval = Duration::from_millis(interval_ms);

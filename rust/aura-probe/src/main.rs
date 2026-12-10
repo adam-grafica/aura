@@ -17,7 +17,9 @@ use aura_probe::corpus::Config;
 use aura_probe::daemon::remote_store::{self, RemoteIntent};
 use aura_probe::daemon::{DaemonError, DaemonExit, DaemonOptions, default_data_dir};
 use aura_probe::engine::governor::Governor;
-use aura_probe::sensors::{SensorReader, battery, brightness, cpu, foreground, proc_stats};
+use aura_probe::sensors::{
+    SensorReader, battery, brightness, cpu, foreground, pressure, proc_stats, slow, thermal,
+};
 
 fn main() {
     let t0 = Instant::now();
@@ -26,6 +28,7 @@ fn main() {
 
     let code = match command {
         "probe" | "--probe" => probe(&args, t0),
+        "self" | "self-proc" => self_proc(&args),
         "bench" => bench(&args),
         "stream" => stream(&args),
         "replay" => replay(&args),
@@ -35,11 +38,13 @@ fn main() {
         other => {
             eprintln!("subcomando desconocido: {other}");
             eprintln!(
-                "uso: aura-probe [probe [--no-design] [--wait-ms N] | bench [--iters N] [--decision] | \
+                "uso: aura-probe [probe [--no-design] [--wait-ms N] | self [--sensors] \
+                 [--no-design] [--only slow,pressure,thermal,design] [--wait-ms N] \
+                 [--seconds N] | bench [--iters N] [--decision] | \
                  stream [--hz N] [--seconds N] [--wait-ms N] | replay --corpus <ruta> [--json] \
                  | remote [--seconds N] [--no-display] [--persist] [--off] [--data-dir PATH] \
                  | daemon [--dry-run|--apply] [--pipe NAME] [--mutex NAME] [--data-dir PATH] \
-                   [--seconds N] | version]"
+                   [--seconds N] [--stats] | version]"
             );
             2
         }
@@ -93,6 +98,108 @@ fn probe(args: &[String], t0: Instant) -> i32 {
 
     write_line(&line);
     0
+}
+
+/// Consumo del propio proceso, con sensores opcionales para aislar el coste de COM/PDH.
+///
+/// Sin `--seconds` imprime una línea y termina. Con segundos, imprime la primera línea,
+/// espera y emite la última: sirve para distinguir el pico de arranque del estado estable.
+fn self_proc(args: &[String]) -> i32 {
+    let with_sensors = has_flag(args, "--sensors");
+    let no_design = has_flag(args, "--no-design");
+    let only = value_of(args, "--only");
+    let wait_ms = value_of(args, "--wait-ms")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(30_000);
+    let seconds = value_of(args, "--seconds")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(3_600);
+
+    if let Some(list) = only {
+        start_selected_sensors(list, Duration::from_millis(wait_ms.max(3_000)));
+    }
+
+    let mut reader = (with_sensors && only.is_none()).then(|| {
+        if no_design {
+            SensorReader::without_design()
+        } else {
+            SensorReader::new()
+        }
+    });
+    if let Some(reader) = reader.as_mut() {
+        reader.warmup();
+        if wait_ms > 0 {
+            let _ = reader.wait_ready(Duration::from_millis(wait_ms));
+        }
+    }
+
+    write_line(&format!(
+        "{{\"self\":{}}}",
+        aura_probe::sensors::self_proc::read().to_json()
+    ));
+
+    if seconds > 0 {
+        std::thread::sleep(Duration::from_secs(seconds));
+        write_line(&format!(
+            "{{\"self\":{},\"afterSeconds\":{seconds}}}",
+            aura_probe::sensors::self_proc::read().to_json()
+        ));
+    }
+
+    // Mantiene vivos los hilos lentos hasta después de la última medida.
+    drop(reader);
+    0
+}
+
+/// Arranca solo los subsistemas pedidos en `--only`, separados por comas.
+///
+/// Los hilos lentos quedan vivos hasta que termina el proceso: el diagnóstico mide
+/// su coste real, no el de una estructura vacía.
+fn start_selected_sensors(list: &str, timeout: Duration) {
+    for item in list.split(',') {
+        match item.trim() {
+            "slow" => {
+                let sensor = slow::Slow::new();
+                sensor.start();
+                wait_until(|| sensor.ready(), timeout);
+            }
+            "pressure" => {
+                let sensor = pressure::Pressure::new();
+                sensor.start();
+                wait_until(|| sensor.sample().known(), timeout);
+            }
+            "thermal" => {
+                let sensor = thermal::Thermal::new();
+                sensor.start();
+                wait_until(|| sensor.sample().known(), timeout);
+            }
+            "design" => {
+                let _ = battery::design_capacity_mwh();
+            }
+            "brightness" => {
+                let _ = brightness::read();
+            }
+            "foreground" => {
+                let _ = foreground::read();
+            }
+            "processes" => {
+                let _ = proc_stats::process_count();
+            }
+            "cpu" => {
+                let _ = cpu::system_times();
+            }
+            other => eprintln!("sensor desconocido en --only: {other}"),
+        }
+    }
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool, timeout: Duration) {
+    let started = Instant::now();
+    while started.elapsed() < timeout && !ready() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Emite una muestra por tick en JSONL, con marca de tiempo en milisegundos desde la época.
@@ -224,6 +331,7 @@ fn daemon(args: &[String]) -> i32 {
                 .join("dev"),
             apply: false,
             run_for: None,
+            stats: false,
         }
     };
 
@@ -240,6 +348,7 @@ fn daemon(args: &[String]) -> i32 {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .map(Duration::from_secs);
+    options.stats = has_flag(args, "--stats");
 
     match aura_probe::daemon::run(&options) {
         Ok(DaemonExit::Stopped) => 0,

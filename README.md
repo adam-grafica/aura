@@ -60,6 +60,8 @@ apply, daemon, install, uninstall y restore real requieren consola elevada.
 
 El motor nativo vive en `rust/aura-probe`: sensores, decisión, actuadores y daemon ya
 implementados (R1–R4), con 99 pruebas y la puerta local `pwsh -File scripts\rust-gate.ps1`.
+El daemon en dry-run mide **17,68 MB de working set / 8,43 MB privados** (3×60 s, AC) y la
+puerta incluye un presupuesto de 30 s (`scripts\daemon-budget.ps1`) para detectar regresiones.
 Todavía no sustituye al producto instalado: faltan la validación con el panel WPF, la sombra
 de 72 h (R5), el panel Rust (R6), el instalador (R7) y la retirada de .NET (R8).
 Estado detallado: [`docs/ESTADO.md`](docs/ESTADO.md).
