@@ -17,8 +17,9 @@ Aura existe hoy en **dos pistas que no deben confundirse**:
 | **Motor Rust** | Sensores, decisión, actuadores, daemon, CLI y, después, panel e instalador nativos | **R1–R4 implementadas y verificadas**. R4 probada en dry-run; la puerta formal sigue pendiente. Todavía no sustituye al producto. |
 
 El objetivo final es **100 % Rust** (R8): sin runtime .NET, sin WPF, sin WebView2, con un ZIP
-≤ 15 MB y un daemon con RSS ≤ 8 MB. La migración no se declara terminada hasta R8 verificado
-en una máquina sin .NET.
+≤ 15 MB y un daemon con **≤ 18 MB de working set / ≤ 8,6 MB privados** (presupuesto P3
+redefinido el 2026-12-10 con la medición del suelo delante; ver §10). La migración no se
+declara terminada hasta R8 verificado en una máquina sin .NET.
 
 Lo ya demostrado:
 
