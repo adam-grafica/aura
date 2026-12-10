@@ -1,8 +1,8 @@
 # R4 — Daemon nativo en Rust: informe
 
-Fecha: 2026-12-09 · R4 cerrada en todo lo que se puede probar **sin tocar el producto
-instalado**. La prueba con el panel WPF real y la reversión destructiva quedan para una
-ventana coordinada. El .NET sigue siendo el oráculo.
+Fecha: 2026-12-09 · R4 **implementada** y verificada en todo lo que se puede probar **sin
+tocar el producto instalado**. La puerta formal (panel WPF real, reinicio y reversión
+destructiva) queda para una ventana coordinada. El .NET sigue siendo el oráculo.
 
 ## Qué se construyó
 
@@ -199,11 +199,19 @@ EXIT_FIRST=0
 36a7270  feat(engine): actuador generico y muestreo compartido para el daemon
 ```
 
+## Medición de referencia del daemon
+
+Release, dry-run, 40 s, este equipo: **18,35 MB de working set**, **8,36 MB privados**,
+263 handles y 12 hilos, estable; CPU por debajo de la resolución de 10 s (<0,1 % de un
+núcleo). El presupuesto P3 es **RSS ≤ 8 MB** (working set): es la deuda principal de R4 y
+se aborda en `docs/ESTADO.md` §10.
+
 ## Siguiente: R5
 
-1. Prototipo medido del panel Rust (egui/eframe vs Win32 nativo vs Slint; Tauri descartado).
-2. Reactivación del plan Aura al arrancar y reconciliación del snapshot en modo real.
-3. EcoQoS coordinado y ejecución de la hibernación con opt-in.
-4. Ventana coordinada: panel WPF contra el daemon Rust y `capture → cambiar → restore` con
-   respaldo previo.
-5. Después: instalador, firma y retirada del .NET a `legacy/`.
+1. **Puerta formal de R4** en ventana coordinada: panel WPF contra el daemon Rust, reinicio
+   real, `--apply` con boost y `capture → cambiar → restore` con respaldo previo.
+2. **Sombra de 72 h** con ambos motores (el .NET gobierna, el Rust decide en dry-run) y cero
+   divergencias; reversión automática si hay 3 fallos en 24 h.
+3. Reactivación del plan Aura al arrancar y reconciliación del snapshot en modo real.
+4. EcoQoS coordinado y ejecución de la hibernación con opt-in.
+5. Después: R6 panel Rust, R7 instalador/firma y R8 retirada del .NET a `legacy/`.

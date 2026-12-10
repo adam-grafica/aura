@@ -5,6 +5,7 @@ el agente .NET actual queda como oráculo y respaldo hasta demostrar paridad.
 
 Antes de tocar código, lee también:
 
+- `docs/ESTADO.md` — estado vivo, fases, pendientes y próxima mejora.
 - `docs/superpowers/specs/2026-12-07-aura-producto-design.md` — diseño del producto.
 - `docs/reports/2026-12-08-decision-motor-rust.md` — por qué Rust, con cifras.
 - `docs/superpowers/plans/` — planes por fase.
@@ -57,10 +58,10 @@ verifícalas en `doc.rust-lang.org/releases.html`, `crates.io` y `docs.rs`.
 | Benchmarks | `criterion` cuando el rendimiento importa (aquí: sí) |
 | Documentación | `#![warn(missing_docs)]` en APIs públicas, con ejemplos que compilen |
 
-**Estado real del equipo (2026-12-08):** ninguna de estas herramientas está instalada todavía
-(`cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-llvm-cov`, `cargo-machete`, `cargo-fuzz`,
-`cargo-flamegraph`). Instalarlas es la primera tarea de R1; hasta entonces la puerta se ejecuta
-con `cargo fmt`, `cargo clippy` y `cargo test`. No se declara una puerta que no se ha ejecutado.
+**Estado real del equipo (2026-12-09):** `cargo-nextest`, `cargo-audit` y `cargo-deny`
+están instalados y se usan en `scripts\rust-gate.ps1`. `cargo-llvm-cov`, `cargo-machete`,
+`cargo-fuzz` y `cargo-flamegraph` no están instalados. La puerta se ejecuta con ese script; no se
+declara una puerta que no se ha ejecutado.
 
 ## GUÍAS A SEGUIR
 
@@ -93,9 +94,9 @@ con `cargo fmt`, `cargo clippy` y `cargo test`. No se declara una puerta que no 
 Pipeline por PR: `fmt` → `clippy -D warnings` → `nextest` → doctests → `audit` → `deny` → build
 release, con `Swatinem/rust-cache` y Dependabot/Renovate.
 
-**Realidad:** el repositorio todavía no tiene remoto, así que no hay CI ejecutándose. Mientras
-tanto las mismas puertas se corren en local con un script (`scripts/rust-gate.ps1`, a crear en
-R1). No se afirma "CI verde" si no hay CI.
+**Realidad:** el repositorio todavía no tiene remoto, así que no hay CI ejecutándose. Las mismas
+puertas se corren en local con `scripts\rust-gate.ps1` (existe desde R1). No se afirma "CI verde"
+si no hay CI.
 
 ## PROCESO DE TRABAJO
 

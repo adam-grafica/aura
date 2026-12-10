@@ -30,7 +30,7 @@ cambio de testigo al daemon es R3–R5.
 | Paridad DC derivada (600 × 14) | **0 / 8.400** | 0 | ✅ |
 | Paridad crítica, inactiva, térmica (3 × 600 × 14) | **0 / 25.200** | 0 | ✅ |
 | Tick de decisión (100.000) | media **0,51 µs**, p95 **0,6 µs** | ≤ 50 µs | ✅ 1/83 |
-| Muestreo completo (50) | media **736 µs**, p95 **1.296 µs** | ≤ 2 ms | ✅ 2/5 |
+| Muestreo completo (50) | media **736 µs**, p95 **1.296 ms** | ≤ 2 ms | ✅ 2/5 |
 | Núcleo ocupado por muestreo | **0,037 %** de media, **0,065 %** p95 cada 2 s | ≤ 0,4 % | ✅ |
 | Pruebas Rust / .NET | 44 / 182 | 0 fallos | ✅ |
 | Brillo sin caché (justifica hilo lento de 5 s) | **8,9 ms** por lectura | — | medido |

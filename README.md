@@ -2,7 +2,7 @@
 
 Agente autónomo de energía y fluidez para Windows 11. Gobierna el perfil de energía, el brillo y el fondo según la fuente de alimentación, la batería, la carga de CPU, la app en primer plano y la inactividad. Todo es reversible: restaura tu plan original con un comando.
 
-Estado actual: **v0 (núcleo medible) + panel WPF en curso**. El autoarranque por tarea al logon ya está implementado.
+Estado actual: **Aura 0.0.1 (.NET 8 + WPF) instalable y medido**. En paralelo, el motor Rust (R1–R4) ya cubre sensores, decisión, actuadores y daemon, pero todavía no reemplaza al producto instalado. Estado detallado y hoja de ruta: [`docs/ESTADO.md`](docs/ESTADO.md).
 
 ## Qué hace
 
@@ -28,7 +28,7 @@ El paquete portable es un ZIP (se genera con `scripts\publish-portable.ps1`): `A
 4. Para desinstalar: `.\Aura.exe uninstall` restaura plan, overlay, brillo y valores de suspensión, detiene y elimina la tarea.
 5. Opcional: `panel\Aura.App.exe` abre el panel de bandeja (solo lee el pipe del daemon).
 
-Si el ZIP incluye `aura-probe.exe`, es el oráculo de sensores Rust: lee, no modifica.
+Si el ZIP incluye `aura-probe.exe`, es el motor Rust en desarrollo (sensores, decisión, actuadores y daemon). Por defecto lee y decide en dry-run; no modifica el sistema.
 
 Sin telemetría: logs y contabilidad viven solo en `%ProgramData%\Aura`. El binario va sin firmar; SmartScreen puede pedir confirmación.
 
@@ -50,11 +50,19 @@ aura config
 Panel:
 
 ~~~powershell
-powershell -ExecutionPolicy Bypass -File scriptspublish.ps1
-artifactspublishpanelAura.App.exe
+powershell -ExecutionPolicy Bypass -File scripts\publish.ps1
+artifacts\publish\panel\Aura.App.exe
 ~~~
 
 apply, daemon, install, uninstall y restore real requieren consola elevada.
+
+## Motor Rust (siguiente generación)
+
+El motor nativo vive en `rust/aura-probe`: sensores, decisión, actuadores y daemon ya
+implementados (R1–R4), con 99 pruebas y la puerta local `pwsh -File scripts\rust-gate.ps1`.
+Todavía no sustituye al producto instalado: faltan la validación con el panel WPF, la sombra
+de 72 h (R5), el panel Rust (R6), el instalador (R7) y la retirada de .NET (R8).
+Estado detallado: [`docs/ESTADO.md`](docs/ESTADO.md).
 
 ## Instalar
 
@@ -86,14 +94,15 @@ Detiene la tarea, restaura el snapshot, elimina la tarea y la carpeta. Si el pla
 src/Aura.Core/          dominio, sensores, actuadores, gobernador, snapshot, benchmarks, IPC
 src/Aura.Cli/           comandos y daemon
 src/Aura.App/           panel WPF y bandeja
-tests/Aura.Core.Tests/  150 pruebas (incluye integración de prioridad y pipe) (gobernador, fluidez, reglas, snapshot, EcoQoS, benchmarks, tarea)
-scripts/                publish / install / uninstall
-docs/                   spec, plan y reportes
+tests/Aura.Core.Tests/  182 pruebas del oráculo .NET (última medición registrada)
+rust/aura-probe/        motor nativo Rust (R1–R4): sensores, decisión, actuadores, daemon, CLI
+scripts/                publish / install / uninstall / rust-gate
+docs/                   estado, spec, plan y reportes
 ~~~
 
-## Limitaciones conocidas (v0)
+## Limitaciones conocidas (0.0.1)
 
-- Sin panel gráfico todavía (v1).
+- El motor Rust (R1–R4) aún no reemplaza al producto instalado; falta la validación real y la sombra de 72 h.
 - La térmica de W3 (10 min de carga) está pendiente de una ventana sin nadie delante.
 - El panel aún no lista apps de fondo ni se instala con el sistema: se ejecuta desde artifacts.
 - El sensor térmico ACPI no está expuesto en este equipo; se usa PDH `Throttle Reasons` en segundo plano (muestra cada 5 min).
