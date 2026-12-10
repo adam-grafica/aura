@@ -31,12 +31,14 @@ Lo ya demostrado:
 - Presupuesto de memoria medido y con puerta de regresión: **17,68 MB de working set** y
   **8,43 MB privados** en AC (3×60 s); el suelo lo marca PDH.
 - **99 pruebas Rust** y `PUERTA OK`.
+- Panel nativo medido: **78–119 ms** de arranque, **16,5 MiB** de working set y **2,4 MiB**
+  privados, con bandeja y DPI; falta el panel completo de R6.
 
 Lo que falta:
 
 - Puerta formal de R4: panel WPF contra el daemon Rust, reinicio real y reversión destructiva.
 - R5: sombra de 72 h con ambos motores.
-- R6: panel Rust.
+- R6: panel Rust completo (el prototipo nativo ya está medido).
 - R7: instalador Rust y paquete final.
 - R8: retirar .NET.
 - F2: detección de hardware y auto-afinación sin LLM.
@@ -125,6 +127,7 @@ Detalle de R4 ya probado:
 | Autonomía v0 | −2,65 W y +18,8 % en uso ligero | v0 |
 | Panel WPF oculto | 0,25 % CPU; 45 MB privados | W4 |
 | Daemon Rust en reposo (release, dry-run, 3×60 s, AC) | **17,68 MB working set**, **8,43 MB privados**, 258 handles, 9 hilos, 38 módulos; CPU < 0,1 % de un núcleo | `2026-12-10-presupuesto-memoria-daemon.md` |
+| Panel nativo, prototipo (release, AC) | **78–119 ms** de arranque, **15,7–16,5 MiB working set**, **2,3 MiB privados**, 5 hilos, 36–37 módulos; bandeja y DPI v2 | `2026-12-10-r6-prototipo-panel.md` |
 | Pruebas Rust | **99** | `rust-gate.ps1` |
 | Pruebas .NET | **182** (última medición registrada; no reejecutadas hoy: falta SDK 8) | R3 |
 | ZIP actual | 94,4 MB (96.663 KB) | `artifacts/dist/` |
@@ -146,7 +149,7 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 | Daemon / IPC | Rust R4 (pipe v1, mutex, latido, diario, remoto) | Rust | ✅ implementado; falta panel WPF y reinicio real |
 | Snapshot | Lectura y cuarentena en Rust; captura/restauración en .NET | Rust | ⏳ captura/restauración viva en R5 |
 | CLI | .NET `Aura.exe`; Rust `aura-probe daemon/remote` | Rust `aura` | ⏳ falta CLI completa Rust |
-| Panel | WPF (.NET) | Rust R6 | ⏳ prototipo medido pendiente |
+| Panel | WPF (.NET); prototipo nativo medido | Rust R6 | ⏳ Win32 elegido; falta panel completo |
 | Instalador | .NET + ZIP | Rust R7 | ⏳ |
 | Arranque / tarea | .NET (tarea `Aura Agent` + watchdog) | Rust | ⏳ COM del Programador de tareas en R7 |
 | Detección de hardware y perfiles | Solo metadatos de corpus; el gobernador usa `Config::default` | Derivar umbrales por hardware | ⏳ F1/F2 |
@@ -166,7 +169,8 @@ R4 está implementada, pero la puerta de la hoja de ruta exige:
 4. `capture → cambiar → restore` con respaldo previo del snapshot.
 
 No se puede hacer mientras el producto instalado está activo. Requiere detener la tarea,
-respaldar `snapshot.json` y restaurar después.
+respaldar `snapshot.json` y restaurar después. El guion completo, con respaldo, rollback y
+criterios de aborto, está en [`docs/R4-VENTANA.md`](R4-VENTANA.md).
 
 ### 6.2 R5 — sombra de 72 h
 
@@ -177,9 +181,13 @@ respaldar `snapshot.json` y restaurar después.
 
 ### 6.3 R6 — panel Rust
 
-- Prototipo de 3 pantallas (estado, batería/consumo, fluidez) con egui/eframe vs Win32 nativo
-  vs Slint.
-- Puerta: RSS ≤ 40 MB, arranque ≤ 300 ms, bandeja, DPI, teclado y accesibilidad básica.
+- **Tecnología decidida por medición: Win32 nativo.** El prototipo (`rust/aura-panel-proto/`)
+  arranca en **78–119 ms**, usa **15,7–16,5 MiB de working set** y **2,3 MiB privados**, con
+  bandeja y DPI por monitor; el binario pesa 166 KB. La puerta es ≤ 40 MB y ≤ 300 ms.
+- egui/eframe y Slint se descartan por coste de dependencias: la opción nativa ya cumple con
+  margen y usa el crate `windows` que el proyecto ya tiene.
+- Falta el panel completo: cliente del pipe v1, tres pantallas, teclado, accesibilidad y
+  medición final. El prototipo no cierra R6.
 - Tauri descartado por WebView2; WPF es lo que se retira.
 
 ### 6.4 R7 — instalador Rust y paquete final
@@ -250,10 +258,10 @@ coordinada.
 
 | Orden | Acción | Por qué | Riesgo |
 |---|---|---|---|
-| 1 | **Ventana coordinada R4** | Cierra la puerta formal: panel WPF, reinicio, `--apply`, reversión | Medio; requiere respaldo |
+| 1 | **Ventana coordinada R4** (programada) | Cierra la puerta formal: panel WPF, reinicio, `--apply`, reversión | Medio; requiere respaldo |
 | 2 | Línea base en batería (3×60 s) | Confirma el presupuesto P3 en el peor caso | Bajo |
 | 3 | R5 sombra 72 h | Autoriza el cambio de testigo | Medio; necesita traza |
-| 4 | R6 panel Rust | Sustituye WPF y fija el presupuesto de UI | Medio |
+| 4 | R6 panel completo | Prototipo nativo medido; falta pipe, 3 pantallas, teclado y accesibilidad | Medio |
 | 5 | R7 instalador + VM + firma | Producto instalable sin .NET | Alto (VM/firma) |
 | 6 | R8 retirar .NET | Cierra el 100 % Rust | Bajo tras R7 |
 
@@ -317,4 +325,6 @@ Detalle completo: `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 - **2026-12-09:** primera versión. Cierra R4 en lo verificable y fija el orden R5–R8.
 - **2026-12-10:** presupuesto de memoria medido, consulta de diseño eliminada y puerta de
   regresión añadida. P3 redefinido con el suelo de PDH delante.
-- Próxima revisión: al confirmar la línea base en batería o al cerrar la puerta formal de R4.
+- **2026-12-10:** prototipo del panel nativo medido (R6): 78–119 ms, 15,7–16,5 MiB y 2,3 MiB
+  privados; Win32 nativo elegido frente a egui/Slint por coste.
+- Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.

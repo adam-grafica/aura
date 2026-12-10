@@ -62,8 +62,10 @@ El motor nativo vive en `rust/aura-probe`: sensores, decisión, actuadores y dae
 implementados (R1–R4), con 99 pruebas y la puerta local `pwsh -File scripts\rust-gate.ps1`.
 El daemon en dry-run mide **17,68 MB de working set / 8,43 MB privados** (3×60 s, AC) y la
 puerta incluye un presupuesto de 30 s (`scripts\daemon-budget.ps1`) para detectar regresiones.
+El prototipo del panel nativo ya está medido: **78–119 ms** de arranque y **15,7–16,5 MiB**
+de working set, con bandeja y DPI; Win32 nativo es la tecnología elegida para R6.
 Todavía no sustituye al producto instalado: faltan la validación con el panel WPF, la sombra
-de 72 h (R5), el panel Rust (R6), el instalador (R7) y la retirada de .NET (R8).
+de 72 h (R5), el panel Rust completo (R6), el instalador (R7) y la retirada de .NET (R8).
 Estado detallado: [`docs/ESTADO.md`](docs/ESTADO.md).
 
 ## Instalar
