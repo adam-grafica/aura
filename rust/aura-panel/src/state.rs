@@ -3,21 +3,38 @@
 //! El hilo conecta con el daemon, pide el estado una vez por segundo y publica
 //! solo los cambios (el panel no repinta por tick). Si la conexion se cae,
 //! reintenta con backoff 1/2/5/10 s y el modelo lo muestra como desconectado.
-//! Los cambios de modo pedidos desde la bandeja quedan pendientes en el modelo
+//! Los cambios de modo pedidos (bandeja o pills) quedan pendientes en el modelo
 //! y los aplica el hilo en el siguiente ciclo.
+//!
+//! Los textos de pantalla replican los del panel WPF del oraculo (mismos
+//! formatos de vatios, autonomia, salud, presion y termica).
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aura_probe::corpus::Mode;
 use aura_probe::daemon::client::PipeClient;
 use aura_probe::daemon::protocol::Status;
+use aura_probe::engine::{Fluidity, PowerProfile};
 use aura_probe::json;
+use aura_probe::snapshot::Source;
+
+/// Color RGB del anillo y la fluidez, como los recursos del panel WPF.
+pub type Rgb = (u8, u8, u8);
+/// Acento azul del tema.
+pub const ACCENT: Rgb = (0x6A, 0xA9, 0xFF);
+/// Verde de estado bueno.
+pub const GOOD: Rgb = (0x7B, 0xD8, 0x8F);
+/// Ambar de aviso.
+pub const WARN: Rgb = (0xE8, 0xB2, 0x5C);
+/// Rojo de estado malo.
+pub const BAD: Rgb = (0xE5, 0x67, 0x4F);
 
 /// Pantalla visible del panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
-    /// Estado general: modo, perfil, bateria, CPU y conexion.
+    /// Estado general: cabecera, pills de modo y detalle como el panel WPF.
     Estado,
     /// Bateria y consumo.
     Bateria,
@@ -51,7 +68,7 @@ impl Screen {
     pub fn label(self) -> &'static str {
         match self {
             Self::Estado => "Estado",
-            Self::Bateria => "Bateria",
+            Self::Bateria => "Batería",
             Self::Fluidez => "Fluidez",
         }
     }
@@ -76,6 +93,10 @@ pub struct PanelModel {
     pub screen: Screen,
     /// Cambio de modo pedido por el usuario, pendiente de aplicar.
     pub pending_mode: Option<Mode>,
+    /// PID propio, para no mostrarse a si mismo como primer plano.
+    pub own_pid: u32,
+    /// Historial de CPU total (una muestra por sondeo, maximo 60 s).
+    pub cpu_history: VecDeque<f64>,
 }
 
 impl Default for PanelModel {
@@ -86,6 +107,8 @@ impl Default for PanelModel {
             last_error: None,
             screen: Screen::Estado,
             pending_mode: None,
+            own_pid: 0,
+            cpu_history: VecDeque::new(),
         }
     }
 }
@@ -99,10 +122,18 @@ pub fn new_shared() -> Shared {
     Arc::new(Mutex::new(PanelModel::default()))
 }
 
-/// Pide un cambio de modo (bandeja o teclado): queda pendiente para el hilo.
+/// Pide un cambio de modo (bandeja o pills): queda pendiente para el hilo.
 pub fn request_mode(shared: &Shared, mode: Mode) {
     if let Ok(mut model) = shared.lock() {
         model.pending_mode = Some(mode);
+    }
+}
+
+/// Anade una muestra de CPU al historial de 60 s (lo descarta por la cola).
+pub fn push_cpu_history(model: &mut PanelModel, value: f64) {
+    model.cpu_history.push_back(value);
+    while model.cpu_history.len() > 60 {
+        model.cpu_history.pop_front();
     }
 }
 
@@ -183,6 +214,7 @@ fn set_connection(shared: &Shared, connected: bool, error: Option<String>) {
 
 fn set_status(shared: &Shared, status: Status) {
     if let Ok(mut model) = shared.lock() {
+        push_cpu_history(&mut model, status.cpu_total_percent);
         model.status = Some(status);
         model.connected = true;
         model.last_error = None;
@@ -202,19 +234,31 @@ fn has_pending_mode(shared: &Shared) -> bool {
         .is_ok_and(|model| model.pending_mode.is_some())
 }
 
-/// Segundos a texto corto: "45 s", "12 min 30 s", "1 h 05 min".
+/// Duracion como el panel WPF: "0 min", "12 min", "1 h 1 min".
 #[must_use]
 pub fn format_duration(seconds: i32) -> String {
     let total = seconds.max(0);
     let h = total / 3600;
     let m = (total % 3600) / 60;
-    let s = total % 60;
-    if h > 0 {
-        format!("{h} h {m:02} min")
-    } else if m > 0 {
-        format!("{m} min {s:02} s")
+    if h >= 1 {
+        format!("{h} h {m} min")
     } else {
-        format!("{s} s")
+        format!("{} min", total / 60)
+    }
+}
+
+/// Autonomia formateada como el panel WPF (horas del TimeSpan, minutos a 2 digitos).
+#[must_use]
+pub fn format_hours(hours: f64) -> String {
+    if hours >= 1.0 {
+        let total_minutes = (hours * 60.0) as i64;
+        format!(
+            "{} h {:02} min",
+            (total_minutes / 60) % 24,
+            total_minutes % 60
+        )
+    } else {
+        format!("{} min", (hours * 60.0) as i64)
     }
 }
 
@@ -239,120 +283,266 @@ pub fn projected_hours(status: &Status) -> Option<f64> {
     }
 }
 
+/// Textos de la cabecera (anillo y columna derecha), como el panel WPF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderTexts {
+    /// Fuente de energia o estado de conexion.
+    pub source: String,
+    /// Vatios grandes o Enchufado.
+    pub watts: String,
+    /// Autonomia proyectada o su ausencia.
+    pub autonomy: String,
+    /// Salud de bateria derivada de restante/completa.
+    pub health: String,
+}
+
+/// Textos de cabecera segun el modelo (sin conexion: variante offline del WPF).
+#[must_use]
+pub fn header_texts(model: &PanelModel) -> HeaderTexts {
+    let Some(status) = &model.status else {
+        return HeaderTexts {
+            source: "Daemon no disponible".to_string(),
+            watts: "— W".to_string(),
+            autonomy: "autonomía —".to_string(),
+            health: " ".to_string(),
+        };
+    };
+    let charging = matches!(status.source, Source::Ac);
+    let watts_text = if charging {
+        "Enchufado".to_string()
+    } else if let Some(w) = watts(status) {
+        format!("{w:.1} W")
+    } else {
+        "— W".to_string()
+    };
+    let autonomy = match projected_hours(status) {
+        Some(hours) if !charging => format!("autonomía {}", format_hours(hours)),
+        _ if charging => "sin consumo de batería".to_string(),
+        _ => "autonomía —".to_string(),
+    };
+    let health = match (status.remaining_mwh, status.full_charge_mwh) {
+        (Some(remaining), Some(full)) if full > 0 => {
+            format!(
+                "{:.1} Wh · {:.0} % salud",
+                f64::from(remaining) / 1000.0,
+                100.0 * f64::from(remaining) / f64::from(full)
+            )
+        }
+        _ => " ".to_string(),
+    };
+    HeaderTexts {
+        source: if charging {
+            "Alimentación de red".to_string()
+        } else {
+            "Batería".to_string()
+        },
+        watts: watts_text,
+        autonomy,
+        health,
+    }
+}
+
+/// Color del anillo segun el control BatteryRing del oraculo.
+#[must_use]
+pub fn ring_color(status: &Status) -> Option<Rgb> {
+    if status.battery_percent < 0 {
+        return None;
+    }
+    let pct = status.battery_percent as f64;
+    let charging = matches!(status.source, Source::Ac);
+    Some(if charging || pct > 40.0 {
+        ACCENT
+    } else if pct > 20.0 {
+        WARN
+    } else {
+        BAD
+    })
+}
+
+/// Color del texto de fluidez, como el panel WPF (Good/Warn/Bad).
+#[must_use]
+pub fn fluidity_color(status: &Status) -> Rgb {
+    match status.fluidity {
+        Fluidity::Critical => BAD,
+        Fluidity::Elevated => WARN,
+        Fluidity::Calm => GOOD,
+    }
+}
+
+/// Etiqueta en espanol del perfil aplicado.
+#[must_use]
+pub fn profile_label(profile: PowerProfile) -> &'static str {
+    match profile {
+        PowerProfile::Performance => "Rendimiento",
+        PowerProfile::Balanced => "Equilibrado",
+        PowerProfile::Eco => "Eco",
+    }
+}
+
+/// Etiqueta en espanol del nivel de fluidez.
+#[must_use]
+pub fn fluidity_label(fluidity: Fluidity) -> &'static str {
+    match fluidity {
+        Fluidity::Critical => "crítica",
+        Fluidity::Elevated => "alta",
+        Fluidity::Calm => "normal",
+    }
+}
+
+/// Linea de uptime del pie de la tarjeta de detalle, como UptimeText del WPF.
+#[must_use]
+pub fn uptime_line(status: &Status) -> String {
+    format!(
+        "Daemon activo {}",
+        format_duration(status.daemon_uptime_seconds)
+    )
+}
+
 fn opt_1dp(v: Option<f64>) -> String {
-    v.map_or_else(|| "-".to_string(), |x| format!("{x:.1}"))
+    v.map_or_else(|| "—".to_string(), |x| format!("{x:.1}"))
 }
 
 fn percent_or_missing(v: i32) -> String {
     if v < 0 {
-        "sin dato".to_string()
+        "—".to_string()
     } else {
         format!("{v} %")
     }
 }
 
+fn wh_or_missing(v: Option<u32>) -> String {
+    v.map_or_else(
+        || "—".to_string(),
+        |mwh| format!("{:.1} Wh", f64::from(mwh) / 1000.0),
+    )
+}
+
+fn foreground_text(status: &Status, own_pid: u32) -> String {
+    if status.foreground_pid <= 0 {
+        return "—".to_string();
+    }
+    if own_pid != 0 && status.foreground_pid == i32::try_from(own_pid).unwrap_or(-1) {
+        return "este panel".to_string();
+    }
+    format!(
+        "{} · {}",
+        status.foreground_name.as_deref().unwrap_or("proceso"),
+        status.foreground_pid
+    )
+}
+
+fn thermal_label(status: &Status) -> String {
+    if !status.thermal_known {
+        "sin muestra".to_string()
+    } else if status.thermal_throttling {
+        "limitando".to_string()
+    } else {
+        "sin limitación".to_string()
+    }
+}
+
 /// Filas etiqueta/valor de la pantalla visible. Puro y probado: la ventana
-/// solo pinta lo que esto devuelve.
+/// solo pinta lo que esto devuelve (con la cabecera de header_texts siempre).
 #[must_use]
 pub fn screen_lines(model: &PanelModel) -> Vec<(String, String)> {
     let Some(status) = &model.status else {
         let mut lines = vec![(
-            "Conexion".to_string(),
-            "Sin conexion con el daemon".to_string(),
+            "Conexión".to_string(),
+            "Sin conexión con el daemon".to_string(),
         )];
         if let Some(error) = &model.last_error {
             lines.push(("Detalle".to_string(), error.clone()));
         }
         return lines;
     };
-    let source = match status.source.as_str() {
-        "Ac" => "Corriente alterna",
-        _ => "Bateria",
-    };
-    let foreground = match (&status.foreground_name, status.foreground_pid) {
-        (Some(name), pid) if pid > 0 => format!("{name} · PID {pid}"),
-        (Some(name), _) => name.clone(),
-        (None, pid) if pid > 0 => format!("PID {pid}"),
-        _ => "-".to_string(),
-    };
+    let charging = matches!(status.source, Source::Ac);
     match model.screen {
         Screen::Estado => vec![
-            ("Modo".into(), status.mode.as_str().to_string()),
-            ("Perfil".into(), status.profile.as_str().to_string()),
-            ("Fluidez".into(), status.fluidity.as_str().to_string()),
-            ("Fuente".into(), source.to_string()),
-            ("Bateria".into(), percent_or_missing(status.battery_percent)),
+            ("Perfil".into(), profile_label(status.profile).to_string()),
+            (
+                "Fluidez".into(),
+                fluidity_label(status.fluidity).to_string(),
+            ),
+            (
+                "Primer plano".into(),
+                foreground_text(status, model.own_pid),
+            ),
             (
                 "Brillo".into(),
                 percent_or_missing(status.brightness_percent),
             ),
-            (
-                "CPU total".into(),
-                format!("{:.1} %", status.cpu_total_percent),
-            ),
-            ("Primer plano".into(), foreground),
-            ("Cola de CPU".into(), opt_1dp(status.queue_length)),
-            ("DPC".into(), opt_1dp(status.dpc_percent)),
-            (
-                "Uptime daemon".into(),
-                format_duration(status.daemon_uptime_seconds),
-            ),
+            ("Térmica".into(), thermal_label(status)),
         ],
         Screen::Bateria => vec![
             ("Nivel".into(), percent_or_missing(status.battery_percent)),
+            ("Restante".into(), wh_or_missing(status.remaining_mwh)),
             (
-                "Restante".into(),
-                status
-                    .remaining_mwh
-                    .map_or_else(|| "-".to_string(), |v| format!("{v} mWh")),
-            ),
-            (
-                "Completa".into(),
-                status
-                    .full_charge_mwh
-                    .map_or_else(|| "-".to_string(), |v| format!("{v} mWh")),
+                "Capacidad completa".into(),
+                wh_or_missing(status.full_charge_mwh),
             ),
             (
                 "Descarga".into(),
                 status
                     .discharge_rate_mw
-                    .map_or_else(|| "-".to_string(), |v| format!("{v} mW")),
+                    .map_or_else(|| "—".to_string(), |v| format!("{v} mW")),
             ),
             (
                 "Potencia".into(),
-                watts(status).map_or_else(|| "-".to_string(), |w| format!("{w:.1} W")),
-            ),
-            (
-                "Autonomia".into(),
-                projected_hours(status).map_or_else(|| "-".to_string(), |h| format!("{h:.1} h")),
-            ),
-            ("Fuente".into(), source.to_string()),
-        ],
-        Screen::Fluidez => vec![
-            ("Nivel".into(), status.fluidity.as_str().to_string()),
-            ("Cola de CPU".into(), opt_1dp(status.queue_length)),
-            ("DPC".into(), opt_1dp(status.dpc_percent)),
-            (
-                "CPU total".into(),
-                format!("{:.1} %", status.cpu_total_percent),
-            ),
-            (
-                "CPU primer plano".into(),
-                format!("{:.1} %", status.foreground_cpu_percent),
-            ),
-            (
-                "Limitacion termica".into(),
-                if !status.thermal_known {
-                    "desconocida".to_string()
-                } else if status.thermal_throttling {
-                    "Activa".to_string()
+                if charging {
+                    "Enchufado".to_string()
                 } else {
-                    "Sin limitacion".to_string()
+                    watts(status).map_or_else(|| "— W".to_string(), |w| format!("{w:.1} W"))
                 },
             ),
-            ("Umbrales".into(), "Alta >= 4 cola o >= 5 % DPC".to_string()),
-            ("Critica".into(), ">= 8 cola o >= 12 % DPC".to_string()),
+            (
+                "Autonomía".into(),
+                match projected_hours(status) {
+                    Some(hours) if !charging => format_hours(hours),
+                    _ if charging => "sin consumo".to_string(),
+                    _ => "—".to_string(),
+                },
+            ),
+            (
+                "Salud".into(),
+                match (status.remaining_mwh, status.full_charge_mwh) {
+                    (Some(r), Some(f)) if f > 0 => {
+                        format!("{:.0} %", 100.0 * f64::from(r) / f64::from(f))
+                    }
+                    _ => "—".to_string(),
+                },
+            ),
         ],
+        Screen::Fluidez => {
+            let mut pressure_parts: Vec<String> = Vec::new();
+            if let Some(queue) = status.queue_length {
+                pressure_parts.push(format!("cola {queue:.1}"));
+            }
+            if let Some(dpc) = status.dpc_percent {
+                pressure_parts.push(format!("DPC {dpc:.1} %"));
+            }
+            vec![
+                ("Nivel".into(), fluidity_label(status.fluidity).to_string()),
+                (
+                    "Presión".into(),
+                    if pressure_parts.is_empty() {
+                        "—".to_string()
+                    } else {
+                        pressure_parts.join(" · ")
+                    },
+                ),
+                (
+                    "CPU total".into(),
+                    format!("{:.1} %", status.cpu_total_percent),
+                ),
+                (
+                    "CPU primer plano".into(),
+                    format!("{:.1} %", status.foreground_cpu_percent),
+                ),
+                ("Limitación térmica".into(), thermal_label(status)),
+                ("Umbrales".into(), "Alta ≥ 4 cola o ≥ 5 % DPC".to_string()),
+                ("Crítica".into(), "≥ 8 cola o ≥ 12 % DPC".to_string()),
+            ]
+        }
     }
 }
 
@@ -396,7 +586,9 @@ pub fn state_file_json(model: &PanelModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        PanelModel, Screen, format_duration, projected_hours, screen_lines, state_file_json, watts,
+        ACCENT, BAD, PanelModel, Screen, WARN, fluidity_label, format_duration, format_hours,
+        header_texts, projected_hours, push_cpu_history, ring_color, screen_lines, state_file_json,
+        uptime_line, watts,
     };
     use aura_probe::corpus::Mode;
     use aura_probe::daemon::protocol::Status;
@@ -435,6 +627,8 @@ mod tests {
             last_error: None,
             screen,
             pending_mode: None,
+            own_pid: 0,
+            cpu_history: std::collections::VecDeque::new(),
         }
     }
 
@@ -446,36 +640,78 @@ mod tests {
     }
 
     #[test]
-    fn estado_screen_shows_core_fields() {
+    fn estado_screen_mirrors_wpf_detail_card() {
         let lines = screen_lines(&model_with(Screen::Estado));
-        assert_eq!(find(&lines, "Modo"), "Auto");
-        assert_eq!(find(&lines, "Perfil"), "Balanced");
-        assert_eq!(find(&lines, "Fluidez"), "Elevated");
-        assert_eq!(find(&lines, "Fuente"), "Bateria");
-        assert_eq!(find(&lines, "Bateria"), "42 %");
+        assert_eq!(find(&lines, "Perfil"), "Equilibrado");
+        assert_eq!(find(&lines, "Fluidez"), "alta");
+        assert_eq!(find(&lines, "Primer plano"), "code · 999");
         assert_eq!(find(&lines, "Brillo"), "55 %");
-        assert_eq!(find(&lines, "Primer plano"), "code · PID 999");
-        assert_eq!(find(&lines, "Uptime daemon"), "1 h 01 min");
+        assert_eq!(find(&lines, "Térmica"), "sin limitación");
+        assert_eq!(uptime_line(&sample_status()), "Daemon activo 1 h 1 min");
     }
 
     #[test]
-    fn bateria_screen_derives_power_and_autonomy() {
+    fn own_panel_is_not_shown_as_foreground_app() {
+        let mut model = model_with(Screen::Estado);
+        model.own_pid = 999;
+        let lines = screen_lines(&model);
+        assert_eq!(find(&lines, "Primer plano"), "este panel");
+    }
+
+    #[test]
+    fn bateria_screen_derives_power_autonomy_and_health() {
         let status = sample_status();
         assert_eq!(watts(&status), Some(10.0));
         assert_eq!(projected_hours(&status), Some(2.1));
         let lines = screen_lines(&model_with(Screen::Bateria));
         assert_eq!(find(&lines, "Nivel"), "42 %");
-        assert_eq!(find(&lines, "Restante"), "21000 mWh");
+        assert_eq!(find(&lines, "Restante"), "21.0 Wh");
         assert_eq!(find(&lines, "Potencia"), "10.0 W");
-        assert_eq!(find(&lines, "Autonomia"), "2.1 h");
+        assert_eq!(find(&lines, "Autonomía"), "2 h 06 min");
+        assert_eq!(find(&lines, "Salud"), "42 %");
     }
 
     #[test]
-    fn fluidez_screen_shows_pressure_state() {
+    fn header_texts_follow_wpf_rules() {
+        let battery = header_texts(&model_with(Screen::Estado));
+        assert_eq!(battery.source, "Batería");
+        assert_eq!(battery.watts, "10.0 W");
+        assert_eq!(battery.autonomy, "autonomía 2 h 06 min");
+        assert_eq!(battery.health, "21.0 Wh · 42 % salud");
+
+        let mut model = model_with(Screen::Estado);
+        model.status.as_mut().expect("status").source = Source::Ac;
+        let plugged = header_texts(&model);
+        assert_eq!(plugged.source, "Alimentación de red");
+        assert_eq!(plugged.watts, "Enchufado");
+        assert_eq!(plugged.autonomy, "sin consumo de batería");
+
+        let offline = header_texts(&PanelModel::default());
+        assert_eq!(offline.source, "Daemon no disponible");
+        assert_eq!(offline.watts, "— W");
+    }
+
+    #[test]
+    fn ring_color_thresholds_match_battery_ring() {
+        let mut status = sample_status();
+        assert_eq!(ring_color(&status), Some(ACCENT));
+        status.battery_percent = 30;
+        assert_eq!(ring_color(&status), Some(WARN));
+        status.battery_percent = 10;
+        assert_eq!(ring_color(&status), Some(BAD));
+        status.source = Source::Ac;
+        assert_eq!(ring_color(&status), Some(ACCENT));
+        status.battery_percent = -1;
+        assert_eq!(ring_color(&status), None);
+    }
+
+    #[test]
+    fn fluidez_screen_shows_pressure_and_thresholds() {
         let lines = screen_lines(&model_with(Screen::Fluidez));
-        assert_eq!(find(&lines, "Nivel"), "Elevated");
-        assert_eq!(find(&lines, "Cola de CPU"), "4.5");
-        assert_eq!(find(&lines, "Limitacion termica"), "Sin limitacion");
+        assert_eq!(find(&lines, "Nivel"), "alta");
+        assert_eq!(find(&lines, "Presión"), "cola 4.5 · DPC 6.0 %");
+        assert_eq!(find(&lines, "Limitación térmica"), "sin limitación");
+        assert_eq!(fluidity_label(Fluidity::Calm), "normal");
     }
 
     #[test]
@@ -485,7 +721,7 @@ mod tests {
             ..PanelModel::default()
         };
         let lines = screen_lines(&model);
-        assert_eq!(find(&lines, "Conexion"), "Sin conexion con el daemon");
+        assert_eq!(find(&lines, "Conexión"), "Sin conexión con el daemon");
         assert_eq!(
             find(&lines, "Detalle"),
             "sin daemon en el pipe Aura.Agent.v1"
@@ -496,12 +732,24 @@ mod tests {
     }
 
     #[test]
-    fn duration_formatting() {
-        assert_eq!(format_duration(0), "0 s");
-        assert_eq!(format_duration(45), "45 s");
-        assert_eq!(format_duration(750), "12 min 30 s");
-        assert_eq!(format_duration(3661), "1 h 01 min");
-        assert_eq!(format_duration(-5), "0 s");
+    fn duration_and_hours_formatting() {
+        assert_eq!(format_duration(0), "0 min");
+        assert_eq!(format_duration(45), "0 min");
+        assert_eq!(format_duration(750), "12 min");
+        assert_eq!(format_duration(3661), "1 h 1 min");
+        assert_eq!(format_hours(2.1), "2 h 06 min");
+        assert_eq!(format_hours(0.5), "30 min");
+    }
+
+    #[test]
+    fn cpu_history_caps_at_sixty() {
+        let mut model = PanelModel::default();
+        for v in 0..70 {
+            push_cpu_history(&mut model, f64::from(v));
+        }
+        assert_eq!(model.cpu_history.len(), 60);
+        assert_eq!(model.cpu_history.front(), Some(&10.0));
+        assert_eq!(model.cpu_history.back(), Some(&69.0));
     }
 
     #[test]

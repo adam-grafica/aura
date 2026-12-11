@@ -1,9 +1,11 @@
-//! Panel nativo de Aura (R6): ventana Win32 con tres pantallas y bandeja.
+//! Panel nativo de Aura (R6): ventana Win32 que replica el diseno del panel
+//! WPF del oraculo (cabecera con anillo, pills de modo, tarjeta de detalle,
+//! sparkline de CPU y estado de conexion) sobre el cliente del pipe v1.
 //!
 //! Arranque oculto en la bandeja; doble clic en el icono muestra u oculta la
 //! ventana, y cerrar con la X o Esc la oculta (salir solo desde el menu de la
 //! bandeja). El hilo del pipe (modulo state) publica los cambios y esta ventana
-//! solo repinta entonces, con GDI cacheado y doble buffer.
+//! solo repinta entonces, con GDI cacheado por DPI y doble buffer.
 //!
 //! Uso:
 //!   aura-panel [--pipe NOMBRE] [--state-file RUTA]
@@ -17,13 +19,16 @@ use std::sync::{Mutex, OnceLock};
 
 use aura_probe::corpus::Mode;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
+    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, HBRUSH, HDC, HFONT, HGDIOBJ,
-    InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT, UpdateWindow,
+    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN,
+    LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -37,15 +42,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, IDC_ARROW, IDI_APPLICATION, IMAGE_ICON, IsWindowVisible, LR_LOADFROMFILE,
-    LoadCursorW, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_NULL, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_CAPTION,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    GetMessageW, IDC_ARROW, IDC_HAND, IDI_APPLICATION, IMAGE_ICON, IsWindowVisible,
+    LR_LOADFROMFILE, LoadCursorW, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, TPM_RIGHTBUTTON,
+    TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETICON, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 use state::{PanelModel, Screen, Shared};
 
@@ -59,15 +64,36 @@ const MENU_PAUSE: usize = 103;
 const MENU_TOGGLE: usize = 200;
 const MENU_EXIT: usize = 201;
 
-// COLORREF es 0x00BBGGRR.
-const BG: COLORREF = COLORREF(0x0018_1412);
-const FG: COLORREF = COLORREF(0x00F2_F2F2);
-const DIM: COLORREF = COLORREF(0x00A8_A8A8);
-const ACCENT: COLORREF = COLORREF(0x0078_D75A);
-const ALERT: COLORREF = COLORREF(0x0050_50E8);
+const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
+}
+
+// Paleta del panel WPF del oraculo (App.xaml).
+const BG: COLORREF = rgb(0x12, 0x14, 0x17);
+const CARD: COLORREF = rgb(0x1A, 0x1D, 0x22);
+const LINE: COLORREF = rgb(0x2A, 0x2E, 0x35);
+const FG: COLORREF = rgb(0xEC, 0xED, 0xEF);
+const MUTED: COLORREF = rgb(0xA8, 0xAD, 0xB5);
+const ACCENT: COLORREF = rgb(0x6A, 0xA9, 0xFF);
+const GOOD: COLORREF = rgb(0x7B, 0xD8, 0x8F);
+const WARN: COLORREF = rgb(0xE8, 0xB2, 0x5C);
+const BAD: COLORREF = rgb(0xE5, 0x67, 0x4F);
+const DARK_ON_ACCENT: COLORREF = rgb(0x0D, 0x10, 0x14);
+
+fn color_of(c: state::Rgb) -> COLORREF {
+    rgb(c.0, c.1, c.2)
+}
+
+const MODES: [(Mode, &str); 4] = [
+    (Mode::Auto, "Auto"),
+    (Mode::Performance, "Rendimiento"),
+    (Mode::Eco, "Eco"),
+    (Mode::Pause, "Pausa"),
+];
 
 static SHARED: OnceLock<Shared> = OnceLock::new();
 static STATE_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+static HAND_CURSOR: OnceLock<usize> = OnceLock::new();
 
 fn shared() -> Option<Shared> {
     SHARED.get().cloned()
@@ -83,33 +109,82 @@ fn scale(value: i32, dpi: u32) -> i32 {
     (value * dpi as i32 + 48) / 96
 }
 
-/// GDI cacheado: fuentes y pinceles se crean una vez por DPI y solo se recrean
-/// cuando cambia el DPI del monitor (WM_DPICHANGED).
+// ---------------------------------------------------------------------------
+// GDI cacheado por DPI (fuentes, pinceles y plumas; handles como usize)
+
 #[derive(Clone, Copy)]
 struct Assets {
     dpi: u32,
-    title: usize,
+    percent: usize,
+    watts: usize,
     body: usize,
+    semi: usize,
     small: usize,
     bg: usize,
+    card: usize,
     accent: usize,
+    good: usize,
+    warn: usize,
+    line_pen: usize,
+    accent_pen: usize,
+    track_pen: usize,
+    ring_accent: usize,
+    ring_warn: usize,
+    ring_bad: usize,
+    spark_pen: usize,
 }
 
 impl Assets {
-    fn title_font(&self) -> HFONT {
-        HFONT(self.title as *mut core::ffi::c_void)
+    fn font_percent(&self) -> HFONT {
+        HFONT(self.percent as *mut core::ffi::c_void)
     }
-    fn body_font(&self) -> HFONT {
+    fn font_watts(&self) -> HFONT {
+        HFONT(self.watts as *mut core::ffi::c_void)
+    }
+    fn font_body(&self) -> HFONT {
         HFONT(self.body as *mut core::ffi::c_void)
     }
-    fn small_font(&self) -> HFONT {
+    fn font_semi(&self) -> HFONT {
+        HFONT(self.semi as *mut core::ffi::c_void)
+    }
+    fn font_small(&self) -> HFONT {
         HFONT(self.small as *mut core::ffi::c_void)
     }
-    fn bg_brush(&self) -> HBRUSH {
+    fn brush_bg(&self) -> HBRUSH {
         HBRUSH(self.bg as *mut core::ffi::c_void)
     }
-    fn accent_brush(&self) -> HBRUSH {
+    fn brush_card(&self) -> HBRUSH {
+        HBRUSH(self.card as *mut core::ffi::c_void)
+    }
+    fn brush_accent(&self) -> HBRUSH {
         HBRUSH(self.accent as *mut core::ffi::c_void)
+    }
+    fn brush_good(&self) -> HBRUSH {
+        HBRUSH(self.good as *mut core::ffi::c_void)
+    }
+    fn brush_warn(&self) -> HBRUSH {
+        HBRUSH(self.warn as *mut core::ffi::c_void)
+    }
+    fn pen_line(&self) -> HPEN {
+        HPEN(self.line_pen as *mut core::ffi::c_void)
+    }
+    fn pen_accent(&self) -> HPEN {
+        HPEN(self.accent_pen as *mut core::ffi::c_void)
+    }
+    fn pen_track(&self) -> HPEN {
+        HPEN(self.track_pen as *mut core::ffi::c_void)
+    }
+    fn pen_ring_accent(&self) -> HPEN {
+        HPEN(self.ring_accent as *mut core::ffi::c_void)
+    }
+    fn pen_ring_warn(&self) -> HPEN {
+        HPEN(self.ring_warn as *mut core::ffi::c_void)
+    }
+    fn pen_ring_bad(&self) -> HPEN {
+        HPEN(self.ring_bad as *mut core::ffi::c_void)
+    }
+    fn pen_spark(&self) -> HPEN {
+        HPEN(self.spark_pen as *mut core::ffi::c_void)
     }
 }
 
@@ -136,29 +211,192 @@ fn make_font(dpi: u32, size: i32, weight: i32) -> HFONT {
     }
 }
 
+fn make_pen(dpi: u32, width: i32, color: COLORREF) -> HPEN {
+    unsafe { CreatePen(PS_SOLID, scale(width, dpi).max(1), color) }
+}
+
 fn assets_for(dpi: u32) -> Assets {
     let mut guard = ASSETS.lock().expect("cache GDI");
-    if let Some(assets) = *guard {
-        if assets.dpi == dpi {
-            return assets;
+    if let Some(old) = *guard {
+        if old.dpi == dpi {
+            return old;
         }
-        let _ = unsafe { DeleteObject(HFONT(assets.title as *mut core::ffi::c_void).into()) };
-        let _ = unsafe { DeleteObject(HFONT(assets.body as *mut core::ffi::c_void).into()) };
-        let _ = unsafe { DeleteObject(HFONT(assets.small as *mut core::ffi::c_void).into()) };
-        let _ = unsafe { DeleteObject(HBRUSH(assets.bg as *mut core::ffi::c_void).into()) };
-        let _ = unsafe { DeleteObject(HBRUSH(assets.accent as *mut core::ffi::c_void).into()) };
+        for handle in [
+            old.percent,
+            old.watts,
+            old.body,
+            old.semi,
+            old.small,
+            old.bg,
+            old.card,
+            old.accent,
+            old.good,
+            old.warn,
+            old.line_pen,
+            old.accent_pen,
+            old.track_pen,
+            old.ring_accent,
+            old.ring_warn,
+            old.ring_bad,
+            old.spark_pen,
+        ] {
+            let _ = unsafe { DeleteObject(HGDIOBJ(handle as *mut core::ffi::c_void)) };
+        }
     }
     let assets = Assets {
         dpi,
-        title: make_font(dpi, 26, 600).0 as usize,
-        body: make_font(dpi, 16, 400).0 as usize,
-        small: make_font(dpi, 13, 400).0 as usize,
+        percent: make_font(dpi, 19, 600).0 as usize,
+        watts: make_font(dpi, 22, 600).0 as usize,
+        body: make_font(dpi, 12, 400).0 as usize,
+        semi: make_font(dpi, 12, 600).0 as usize,
+        small: make_font(dpi, 11, 400).0 as usize,
         bg: unsafe { CreateSolidBrush(BG) }.0 as usize,
+        card: unsafe { CreateSolidBrush(CARD) }.0 as usize,
         accent: unsafe { CreateSolidBrush(ACCENT) }.0 as usize,
+        good: unsafe { CreateSolidBrush(GOOD) }.0 as usize,
+        warn: unsafe { CreateSolidBrush(WARN) }.0 as usize,
+        line_pen: make_pen(dpi, 1, LINE).0 as usize,
+        accent_pen: make_pen(dpi, 1, ACCENT).0 as usize,
+        track_pen: make_pen(dpi, 7, LINE).0 as usize,
+        ring_accent: make_pen(dpi, 7, ACCENT).0 as usize,
+        ring_warn: make_pen(dpi, 7, WARN).0 as usize,
+        ring_bad: make_pen(dpi, 7, BAD).0 as usize,
+        spark_pen: make_pen(dpi, 2, ACCENT).0 as usize,
     };
     *guard = Some(assets);
     assets
 }
+
+// ---------------------------------------------------------------------------
+// Layout puro (mismo calculo para pintar y para el hit-testing del raton)
+
+struct Layout {
+    header: RECT,
+    ring: RECT,
+    header_text_x: i32,
+    pills: [RECT; 4],
+    detail: RECT,
+    tabs: [RECT; 3],
+    spark: RECT,
+    footer: RECT,
+}
+
+fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
+    let margin = scale(16, dpi);
+    let x0 = margin;
+    let x1 = width - margin;
+    let header = RECT {
+        left: x0,
+        top: margin,
+        right: x1,
+        bottom: margin + scale(120, dpi),
+    };
+    let ring_size = scale(76, dpi);
+    let ring = RECT {
+        left: header.left + scale(14, dpi),
+        top: header.top + (header.bottom - header.top - ring_size) / 2,
+        right: header.left + scale(14, dpi) + ring_size,
+        bottom: header.top + (header.bottom - header.top - ring_size) / 2 + ring_size,
+    };
+    let header_text_x = ring.right + scale(14, dpi);
+
+    let pills_y = header.bottom + scale(10, dpi);
+    let pill_h = scale(30, dpi);
+    let gap = scale(6, dpi);
+    let pill_w = (x1 - x0 - 3 * gap) / 4;
+    let mut pills = [RECT::default(); 4];
+    for (i, pill) in pills.iter_mut().enumerate() {
+        let left = x0 + i as i32 * (pill_w + gap);
+        *pill = RECT {
+            left,
+            top: pills_y,
+            right: if i == 3 { x1 } else { left + pill_w },
+            bottom: pills_y + pill_h,
+        };
+    }
+
+    let footer_h = scale(18, dpi);
+    let footer = RECT {
+        left: x0,
+        top: height - margin - footer_h,
+        right: x1,
+        bottom: height - margin,
+    };
+    let spark_h = scale(86, dpi);
+    let detail_top = pills_y + pill_h + scale(10, dpi);
+    let detail_bottom = if screen == Screen::Estado {
+        footer.top - scale(10, dpi) - spark_h
+    } else {
+        footer.top - scale(10, dpi)
+    };
+    let detail = RECT {
+        left: x0,
+        top: detail_top,
+        right: x1,
+        bottom: detail_bottom,
+    };
+    let spark = RECT {
+        left: x0,
+        top: detail_bottom + scale(10, dpi),
+        right: x1,
+        bottom: detail_bottom + scale(10, dpi) + spark_h,
+    };
+
+    let tab_y = detail.top + scale(8, dpi);
+    let tab_h = scale(24, dpi);
+    let tabs_w = detail.right - detail.left - 2 * scale(14, dpi);
+    let tab_w = tabs_w / 3;
+    let mut tabs = [RECT::default(); 3];
+    for (i, tab) in tabs.iter_mut().enumerate() {
+        let left = detail.left + scale(14, dpi) + i as i32 * tab_w;
+        *tab = RECT {
+            left,
+            top: tab_y,
+            right: if i == 2 {
+                detail.right - scale(14, dpi)
+            } else {
+                left + tab_w
+            },
+            bottom: tab_y + tab_h,
+        };
+    }
+
+    Layout {
+        header,
+        ring,
+        header_text_x,
+        pills,
+        detail,
+        tabs,
+        spark,
+        footer,
+    }
+}
+
+fn rect_contains(rect: &RECT, x: i32, y: i32) -> bool {
+    x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+}
+
+fn hit_pill(layout: &Layout, x: i32, y: i32) -> Option<Mode> {
+    for (i, pill) in layout.pills.iter().enumerate() {
+        if rect_contains(pill, x, y) {
+            return Some(MODES[i].0);
+        }
+    }
+    None
+}
+
+fn hit_tab(layout: &Layout, x: i32, y: i32) -> Option<Screen> {
+    for (i, tab) in layout.tabs.iter().enumerate() {
+        if rect_contains(tab, x, y) {
+            return Some(Screen::all()[i]);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Dibujo
 
 unsafe fn draw_text(
     hdc: HDC,
@@ -177,9 +415,425 @@ unsafe fn draw_text(
     }
 }
 
-/// Icono de bandeja: aura.ico junto al ejecutable si existe (lo instala el
-/// paquete); si no, el icono generico del sistema.
-unsafe fn load_tray_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
+unsafe fn select_brush_pen(hdc: HDC, brush: HBRUSH, pen: HPEN) -> (HGDIOBJ, HGDIOBJ) {
+    let old_brush = unsafe { SelectObject(hdc, HGDIOBJ(brush.0)) };
+    let old_pen = unsafe { SelectObject(hdc, HGDIOBJ(pen.0)) };
+    (old_brush, old_pen)
+}
+
+unsafe fn restore_objects(hdc: HDC, old: (HGDIOBJ, HGDIOBJ)) {
+    let _ = unsafe { SelectObject(hdc, old.0) };
+    let _ = unsafe { SelectObject(hdc, old.1) };
+}
+
+unsafe fn draw_card(hdc: HDC, rect: &RECT, dpi: u32, assets: &Assets) {
+    let old = unsafe { select_brush_pen(hdc, assets.brush_card(), assets.pen_line()) };
+    let _ = unsafe {
+        RoundRect(
+            hdc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            scale(24, dpi),
+            scale(24, dpi),
+        )
+    };
+    unsafe { restore_objects(hdc, old) };
+}
+
+unsafe fn draw_ring(
+    hdc: HDC,
+    ring: &RECT,
+    percent: i32,
+    color: Option<state::Rgb>,
+    assets: &Assets,
+    dpi: u32,
+) {
+    let inset = scale(4, dpi);
+    let path = RECT {
+        left: ring.left + inset,
+        top: ring.top + inset,
+        right: ring.right - inset,
+        bottom: ring.bottom - inset,
+    };
+    // Pista completa.
+    let old = unsafe { select_brush_pen(hdc, assets.brush_card(), assets.pen_track()) };
+    let _ = unsafe { Ellipse(hdc, path.left, path.top, path.right, path.bottom) };
+    unsafe { restore_objects(hdc, old) };
+
+    let Some(rgb) = color else { return };
+    let pct = percent.clamp(0, 100) as f64;
+    if pct <= 0.5 {
+        return;
+    }
+    let pen = match rgb {
+        state::ACCENT => assets.pen_ring_accent(),
+        state::WARN => assets.pen_ring_warn(),
+        _ => assets.pen_ring_bad(),
+    };
+    let old_pen = unsafe { SelectObject(hdc, HGDIOBJ(pen.0)) };
+    let old_brush = unsafe { SelectObject(hdc, HGDIOBJ(assets.brush_card().0)) };
+    if pct >= 99.5 {
+        let _ = unsafe { Ellipse(hdc, path.left, path.top, path.right, path.bottom) };
+    } else {
+        let cx = (path.left + path.right) as f64 / 2.0;
+        let cy = (path.top + path.bottom) as f64 / 2.0;
+        let rx = (path.right - path.left) as f64 / 2.0;
+        let ry = (path.bottom - path.top) as f64 / 2.0;
+        let steps = 48u32;
+        for i in 0..=steps {
+            let frac = i as f64 / steps as f64;
+            let angle = (-90.0 + 360.0 * pct / 100.0 * frac).to_radians();
+            let x = (cx + rx * angle.cos()).round() as i32;
+            let y = (cy + ry * angle.sin()).round() as i32;
+            if i == 0 {
+                let _ = unsafe { MoveToEx(hdc, x, y, None) };
+            } else {
+                let _ = unsafe { LineTo(hdc, x, y) };
+            }
+        }
+    }
+    let _ = unsafe { SelectObject(hdc, old_brush) };
+    let _ = unsafe { SelectObject(hdc, old_pen) };
+}
+
+unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
+    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+        0 => 96,
+        value => value,
+    };
+    let assets = assets_for(dpi);
+    let model = model_snapshot();
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+    let layout = compute_layout(width, height, dpi, model.screen);
+    let pad = scale(14, dpi);
+
+    let memdc = unsafe { CreateCompatibleDC(Some(hdc)) };
+    let bitmap = unsafe { CreateCompatibleBitmap(hdc, width, height) };
+    let old_bitmap = unsafe { SelectObject(memdc, HGDIOBJ(bitmap.0)) };
+    let _ = unsafe { FillRect(memdc, &client, assets.brush_bg()) };
+    let _ = unsafe { SetBkMode(memdc, TRANSPARENT) };
+
+    // Cabecera: anillo + textos a la derecha.
+    unsafe { draw_card(memdc, &layout.header, dpi, &assets) };
+    let status = model.status.as_ref();
+    let ring_pct = status.map_or(-1, |s| s.battery_percent);
+    let ring_col = status.and_then(state::ring_color);
+    unsafe { draw_ring(memdc, &layout.ring, ring_pct, ring_col, &assets, dpi) };
+    let ring_text = if ring_pct >= 0 {
+        ring_pct.to_string()
+    } else {
+        "—".to_string()
+    };
+    unsafe {
+        draw_text(
+            memdc,
+            &ring_text,
+            layout.ring,
+            assets.font_percent(),
+            FG,
+            DT_CENTER,
+        )
+    };
+
+    let texts = state::header_texts(&model);
+    let text_x = layout.header_text_x;
+    let text_right = layout.header.right - pad;
+    let mut ty = layout.header.top + scale(16, dpi);
+    let mut rect = RECT {
+        left: text_x,
+        top: ty,
+        right: text_right,
+        bottom: ty + scale(17, dpi),
+    };
+    unsafe {
+        draw_text(
+            memdc,
+            &texts.source,
+            rect,
+            assets.font_small(),
+            MUTED,
+            DT_LEFT,
+        )
+    };
+    ty = rect.bottom + scale(2, dpi);
+    rect.top = ty;
+    rect.bottom = ty + scale(30, dpi);
+    unsafe { draw_text(memdc, &texts.watts, rect, assets.font_watts(), FG, DT_LEFT) };
+    ty = rect.bottom;
+    rect.top = ty;
+    rect.bottom = ty + scale(17, dpi);
+    unsafe {
+        draw_text(
+            memdc,
+            &texts.autonomy,
+            rect,
+            assets.font_small(),
+            MUTED,
+            DT_LEFT,
+        )
+    };
+    ty = rect.bottom + scale(3, dpi);
+    rect.top = ty;
+    rect.bottom = ty + scale(15, dpi);
+    unsafe {
+        draw_text(
+            memdc,
+            &texts.health,
+            rect,
+            assets.font_small(),
+            MUTED,
+            DT_LEFT,
+        )
+    };
+
+    // Pills de modo (clicables, como los RadioButton del WPF).
+    let current_mode = status.map(|s| s.mode);
+    for (i, (mode, label)) in MODES.iter().enumerate() {
+        let pill = layout.pills[i];
+        let selected = current_mode == Some(*mode);
+        let (brush, pen) = if selected {
+            (assets.brush_accent(), assets.pen_accent())
+        } else {
+            (assets.brush_bg(), assets.pen_line())
+        };
+        let old = unsafe { select_brush_pen(memdc, brush, pen) };
+        let _ = unsafe {
+            RoundRect(
+                memdc,
+                pill.left,
+                pill.top,
+                pill.right,
+                pill.bottom,
+                scale(16, dpi),
+                scale(16, dpi),
+            )
+        };
+        unsafe { restore_objects(memdc, old) };
+        if selected {
+            unsafe {
+                draw_text(
+                    memdc,
+                    label,
+                    pill,
+                    assets.font_semi(),
+                    DARK_ON_ACCENT,
+                    DT_CENTER,
+                )
+            };
+        } else {
+            unsafe { draw_text(memdc, label, pill, assets.font_body(), MUTED, DT_CENTER) };
+        }
+    }
+
+    // Tarjeta de detalle con pestanas.
+    unsafe { draw_card(memdc, &layout.detail, dpi, &assets) };
+    for (i, tab) in layout.tabs.iter().enumerate() {
+        let screen = Screen::all()[i];
+        let selected = screen == model.screen;
+        let color = if selected { ACCENT } else { MUTED };
+        unsafe {
+            draw_text(
+                memdc,
+                screen.label(),
+                *tab,
+                assets.font_body(),
+                color,
+                DT_CENTER,
+            )
+        };
+        if selected {
+            let underline = RECT {
+                left: tab.left + scale(12, dpi),
+                top: tab.bottom - scale(3, dpi),
+                right: tab.right - scale(12, dpi),
+                bottom: tab.bottom - scale(1, dpi),
+            };
+            let _ = unsafe { FillRect(memdc, &underline, assets.brush_accent()) };
+        }
+    }
+
+    let inner_x0 = layout.detail.left + pad;
+    let inner_x1 = layout.detail.right - pad;
+    let mut y = layout.tabs[0].bottom + scale(10, dpi);
+    let line_h = scale(26, dpi);
+    for (label, value) in state::screen_lines(&model) {
+        if y + line_h > layout.detail.bottom - scale(6, dpi) {
+            break;
+        }
+        let row = RECT {
+            left: inner_x0,
+            top: y,
+            right: inner_x1,
+            bottom: y + line_h,
+        };
+        let mut label_rect = row;
+        label_rect.right = inner_x0 + (inner_x1 - inner_x0) * 2 / 5;
+        let mut value_rect = row;
+        value_rect.left = label_rect.right;
+        let mut value_color = FG;
+        if let Some(s) = status {
+            if label == "Fluidez" {
+                value_color = color_of(state::fluidity_color(s));
+            }
+            if (label == "Térmica" || label == "Limitación térmica") && s.thermal_throttling {
+                value_color = BAD;
+            }
+        }
+        unsafe {
+            draw_text(
+                memdc,
+                &label,
+                label_rect,
+                assets.font_body(),
+                MUTED,
+                DT_LEFT,
+            )
+        };
+        unsafe {
+            draw_text(
+                memdc,
+                &value,
+                value_rect,
+                assets.font_body(),
+                value_color,
+                DT_RIGHT,
+            )
+        };
+        y = row.bottom;
+    }
+    if model.screen == Screen::Estado {
+        if let Some(s) = status {
+            if y + scale(20, dpi) <= layout.detail.bottom - scale(4, dpi) {
+                let up_rect = RECT {
+                    left: inner_x0,
+                    top: y + scale(2, dpi),
+                    right: inner_x1,
+                    bottom: y + scale(20, dpi),
+                };
+                unsafe {
+                    draw_text(
+                        memdc,
+                        &state::uptime_line(s),
+                        up_rect,
+                        assets.font_small(),
+                        MUTED,
+                        DT_LEFT,
+                    )
+                };
+            }
+        }
+    }
+
+    // Sparkline de CPU (solo pantalla Estado, como el panel WPF).
+    if model.screen == Screen::Estado {
+        unsafe { draw_card(memdc, &layout.spark, dpi, &assets) };
+        let chart_x0 = layout.spark.left + pad;
+        let chart_x1 = layout.spark.right - pad;
+        let title = RECT {
+            left: chart_x0,
+            top: layout.spark.top + scale(8, dpi),
+            right: chart_x1,
+            bottom: layout.spark.top + scale(24, dpi),
+        };
+        let mut title_left = title;
+        title_left.right = chart_x0 + scale(120, dpi);
+        unsafe {
+            draw_text(
+                memdc,
+                "CPU · 60 s",
+                title_left,
+                assets.font_small(),
+                MUTED,
+                DT_LEFT,
+            )
+        };
+        let cpu_now = status.map_or(-1.0, |s| s.cpu_total_percent);
+        let cpu_text = if cpu_now >= 0.0 {
+            format!("{cpu_now:.0} %")
+        } else {
+            "—".to_string()
+        };
+        unsafe { draw_text(memdc, &cpu_text, title, assets.font_small(), FG, DT_RIGHT) };
+
+        let chart_top = title.bottom + scale(4, dpi);
+        let chart_bottom = layout.spark.bottom - scale(8, dpi);
+        let chart_h = chart_bottom - chart_top;
+        if chart_h > 0 && model.cpu_history.len() >= 2 {
+            let old_pen = unsafe { SelectObject(memdc, HGDIOBJ(assets.pen_line().0)) };
+            let mid_y = chart_top + chart_h / 2;
+            let _ = unsafe { MoveToEx(memdc, chart_x0, mid_y, None) };
+            let _ = unsafe { LineTo(memdc, chart_x1, mid_y) };
+            let _ = unsafe { SelectObject(memdc, old_pen) };
+
+            let old_pen = unsafe { SelectObject(memdc, HGDIOBJ(assets.pen_spark().0)) };
+            let n = model.cpu_history.len() as f64;
+            for (i, value) in model.cpu_history.iter().enumerate() {
+                let frac = if n > 1.0 { i as f64 / (n - 1.0) } else { 0.0 };
+                let x = chart_x0 + (frac * (chart_x1 - chart_x0) as f64).round() as i32;
+                let v = value.clamp(0.0, 100.0);
+                let yy = chart_bottom - 1 - (v / 100.0 * (chart_h - 2) as f64).round() as i32;
+                if i == 0 {
+                    let _ = unsafe { MoveToEx(memdc, x, yy, None) };
+                } else {
+                    let _ = unsafe { LineTo(memdc, x, yy) };
+                }
+            }
+            let _ = unsafe { SelectObject(memdc, old_pen) };
+        }
+    }
+
+    // Pie: punto de conexion + texto, como el WPF.
+    let dot_size = scale(7, dpi);
+    let dot = RECT {
+        left: layout.footer.left,
+        top: layout.footer.top + (layout.footer.bottom - layout.footer.top - dot_size) / 2,
+        right: layout.footer.left + dot_size,
+        bottom: layout.footer.top
+            + (layout.footer.bottom - layout.footer.top - dot_size) / 2
+            + dot_size,
+    };
+    let dot_brush = if model.connected {
+        assets.brush_good()
+    } else {
+        assets.brush_warn()
+    };
+    let old = unsafe { select_brush_pen(memdc, dot_brush, assets.pen_line()) };
+    let _ = unsafe { Ellipse(memdc, dot.left, dot.top, dot.right, dot.bottom) };
+    unsafe { restore_objects(memdc, old) };
+    let conn_text = if model.connected {
+        "Daemon conectado"
+    } else {
+        "Sin conexión con el daemon"
+    };
+    let footer_text = RECT {
+        left: dot.right + scale(8, dpi),
+        top: layout.footer.top,
+        right: layout.footer.right,
+        bottom: layout.footer.bottom,
+    };
+    unsafe {
+        draw_text(
+            memdc,
+            conn_text,
+            footer_text,
+            assets.font_small(),
+            MUTED,
+            DT_LEFT,
+        )
+    };
+
+    let _ = unsafe { BitBlt(hdc, 0, 0, width, height, Some(memdc), 0, 0, SRCCOPY) };
+    let _ = unsafe { SelectObject(memdc, old_bitmap) };
+    let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+    let _ = unsafe { DeleteDC(memdc) };
+}
+
+/// Icono de la aplicacion: aura.ico junto al ejecutable si existe (lo instala
+/// el paquete); si no, el icono generico del sistema.
+unsafe fn load_app_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let path = dir.join("aura.ico");
@@ -190,7 +844,7 @@ unsafe fn load_tray_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
                     .encode_wide()
                     .chain(std::iter::once(0))
                     .collect();
-                if let Ok(icon) = unsafe {
+                if let Ok(handle) = unsafe {
                     LoadImageW(
                         None,
                         PCWSTR(wide.as_ptr()),
@@ -200,7 +854,7 @@ unsafe fn load_tray_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
                         LR_LOADFROMFILE,
                     )
                 } {
-                    return windows::Win32::UI::WindowsAndMessaging::HICON(icon.0);
+                    return windows::Win32::UI::WindowsAndMessaging::HICON(handle.0);
                 }
             }
         }
@@ -208,7 +862,7 @@ unsafe fn load_tray_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
     unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default()
 }
 
-unsafe fn add_tray(hwnd: HWND) -> bool {
+unsafe fn add_tray(hwnd: HWND, icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> bool {
     let mut sz_tip = [0_u16; 128];
     for (slot, code) in sz_tip.iter_mut().zip("Aura".encode_utf16()) {
         *slot = code;
@@ -219,14 +873,11 @@ unsafe fn add_tray(hwnd: HWND) -> bool {
         uID: TRAY_ID,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: TRAY_MSG,
-        hIcon: unsafe { load_tray_icon() },
+        hIcon: icon,
         szTip: sz_tip,
         ..Default::default()
     };
-    if !unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool() {
-        return false;
-    }
-    true
+    unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool()
 }
 
 unsafe fn remove_tray(hwnd: HWND) {
@@ -254,13 +905,12 @@ unsafe fn show_menu(hwnd: HWND) {
     };
     let model = model_snapshot();
     let current = model.status.as_ref().map(|s| s.mode);
-    let modes = [
+    for (mode, id, label) in [
         (Mode::Auto, MENU_AUTO, w!("Modo automatico")),
         (Mode::Performance, MENU_PERFORMANCE, w!("Rendimiento")),
         (Mode::Eco, MENU_ECO, w!("Eco")),
         (Mode::Pause, MENU_PAUSE, w!("Pausa")),
-    ];
-    for (mode, id, label) in modes {
+    ] {
         let flags = if current == Some(mode) {
             MF_STRING | MF_CHECKED
         } else {
@@ -294,158 +944,35 @@ fn set_screen(screen: Screen) {
     }
 }
 
-/// Pinta la ventana en un doble buffer: fondo, cabecera con conexion, pestanas,
-/// las filas de la pantalla activa y el pie de ayuda.
-unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
+fn invalidate(hwnd: HWND) {
+    let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true) };
+}
+
+fn current_layout(hwnd: HWND) -> Option<(Layout, u32)> {
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
+        return None;
+    }
     let dpi = match unsafe { GetDpiForWindow(hwnd) } {
         0 => 96,
         value => value,
     };
-    let assets = assets_for(dpi);
     let model = model_snapshot();
-    let pad = scale(20, dpi);
-    let width = client.right - client.left;
-    let height = client.bottom - client.top;
+    Some((
+        compute_layout(
+            client.right - client.left,
+            client.bottom - client.top,
+            dpi,
+            model.screen,
+        ),
+        dpi,
+    ))
+}
 
-    let memdc = unsafe { CreateCompatibleDC(Some(hdc)) };
-    let bitmap = unsafe { CreateCompatibleBitmap(hdc, width, height) };
-    let old_bitmap = unsafe { SelectObject(memdc, HGDIOBJ(bitmap.0)) };
-    let _ = unsafe { FillRect(memdc, &client, assets.bg_brush()) };
-    let _ = unsafe { SetBkMode(memdc, TRANSPARENT) };
-
-    // Cabecera: titulo a la izquierda, conexion a la derecha.
-    let header = RECT {
-        left: pad,
-        top: pad,
-        right: client.right - pad,
-        bottom: pad + scale(32, dpi),
-    };
-    unsafe { draw_text(memdc, "Aura", header, assets.title_font(), FG, DT_LEFT) };
-    let (conn_text, conn_color) = if model.connected {
-        ("Conectado", ACCENT)
-    } else {
-        ("Sin conexion", ALERT)
-    };
-    unsafe {
-        draw_text(
-            memdc,
-            conn_text,
-            header,
-            assets.body_font(),
-            conn_color,
-            DT_RIGHT,
-        )
-    };
-
-    // Pestanas.
-    let tab_y = header.bottom + scale(10, dpi);
-    let tab_h = scale(28, dpi);
-    let tabs_w = client.right - client.left - pad * 2;
-    let tab_w = tabs_w / 3;
-    for (i, screen) in Screen::all().iter().enumerate() {
-        let x0 = pad + tab_w * i as i32;
-        let rect = RECT {
-            left: x0,
-            top: tab_y,
-            right: if i == 2 {
-                client.right - pad
-            } else {
-                x0 + tab_w
-            },
-            bottom: tab_y + tab_h,
-        };
-        if *screen == model.screen {
-            let _ = unsafe { FillRect(memdc, &rect, assets.accent_brush()) };
-            unsafe {
-                draw_text(
-                    memdc,
-                    screen.label(),
-                    rect,
-                    assets.body_font(),
-                    BG,
-                    DT_CENTER,
-                )
-            };
-        } else {
-            unsafe {
-                draw_text(
-                    memdc,
-                    screen.label(),
-                    rect,
-                    assets.body_font(),
-                    DIM,
-                    DT_CENTER,
-                )
-            };
-        }
-    }
-
-    // Filas de la pantalla activa.
-    let mut y = tab_y + tab_h + scale(14, dpi);
-    let line_h = scale(25, dpi);
-    let mid_x = pad + (client.right - client.left - pad * 2) * 2 / 5;
-    for (label, value) in state::screen_lines(&model) {
-        let row = RECT {
-            left: pad,
-            top: y,
-            right: client.right - pad,
-            bottom: y + line_h,
-        };
-        let mut label_rect = row;
-        label_rect.right = mid_x;
-        let mut value_rect = row;
-        value_rect.left = mid_x;
-        unsafe { draw_text(memdc, &label, label_rect, assets.small_font(), DIM, DT_LEFT) };
-        unsafe { draw_text(memdc, &value, value_rect, assets.body_font(), FG, DT_RIGHT) };
-        y = row.bottom;
-    }
-
-    // Barra de bateria en su pantalla.
-    if model.screen == Screen::Bateria {
-        if let Some(status) = &model.status {
-            let bar_y = y + scale(10, dpi);
-            let bar = RECT {
-                left: pad,
-                top: bar_y,
-                right: client.right - pad,
-                bottom: bar_y + scale(12, dpi),
-            };
-            let _ = unsafe { FrameRect(memdc, &bar, assets.accent_brush()) };
-            let pct = status.battery_percent.clamp(0, 100);
-            if pct > 0 {
-                let inner_w = (bar.right - bar.left - 4) * pct / 100;
-                if inner_w > 0 {
-                    let fill = RECT {
-                        left: bar.left + 2,
-                        top: bar.top + 2,
-                        right: bar.left + 2 + inner_w,
-                        bottom: bar.bottom - 2,
-                    };
-                    let _ = unsafe { FillRect(memdc, &fill, assets.accent_brush()) };
-                }
-            }
-        }
-    }
-
-    // Pie de ayuda.
-    let footer_y = client.bottom - pad - scale(18, dpi);
-    let footer = RECT {
-        left: pad,
-        top: footer_y,
-        right: client.right - pad,
-        bottom: footer_y + scale(18, dpi),
-    };
-    let hint = if model.connected {
-        "1/2/3 pantalla · Esc oculta · doble clic en bandeja"
-    } else {
-        "Reintentando conexion con el daemon..."
-    };
-    unsafe { draw_text(memdc, hint, footer, assets.small_font(), DIM, DT_LEFT) };
-
-    let _ = unsafe { BitBlt(hdc, 0, 0, width, height, Some(memdc), 0, 0, SRCCOPY) };
-    let _ = unsafe { SelectObject(memdc, old_bitmap) };
-    let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
-    let _ = unsafe { DeleteDC(memdc) };
+fn hand_cursor() -> windows::Win32::UI::WindowsAndMessaging::HCURSOR {
+    let bits = *HAND_CURSOR
+        .get_or_init(|| unsafe { LoadCursorW(None, IDC_HAND) }.map_or(0, |c| c.0 as usize));
+    windows::Win32::UI::WindowsAndMessaging::HCURSOR(bits as *mut core::ffi::c_void)
 }
 
 fn dump_state_file() {
@@ -469,8 +996,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_ERASEBKGND => LRESULT(1),
         UPDATE_MSG => {
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+            invalidate(hwnd);
             dump_state_file();
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam.0 & 0xFFFF) as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            if let Some((layout, _)) = current_layout(hwnd) {
+                if let Some(mode) = hit_pill(&layout, x, y) {
+                    if let Some(shared) = shared() {
+                        state::request_mode(&shared, mode);
+                    }
+                    invalidate(hwnd);
+                } else if let Some(screen) = hit_tab(&layout, x, y) {
+                    set_screen(screen);
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if let Some((layout, _)) = current_layout(hwnd) {
+                let mut point = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut point) };
+                let _ = unsafe { ScreenToClient(hwnd, &mut point) };
+                let (x, y) = (point.x, point.y);
+                if hit_pill(&layout, x, y).is_some() || hit_tab(&layout, x, y).is_some() {
+                    let _ = unsafe { SetCursor(Some(hand_cursor())) };
+                    return LRESULT(1);
+                }
+            }
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -479,18 +1035,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 0x1B => {
                     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
                 }
-                0x31 => set_screen(Screen::Estado),
-                0x32 => set_screen(Screen::Bateria),
-                0x33 => set_screen(Screen::Fluidez),
+                0x31 => {
+                    set_screen(Screen::Estado);
+                    invalidate(hwnd);
+                }
+                0x32 => {
+                    set_screen(Screen::Bateria);
+                    invalidate(hwnd);
+                }
+                0x33 => {
+                    set_screen(Screen::Fluidez);
+                    invalidate(hwnd);
+                }
                 0x09 => {
                     let back = (unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } as i16) < 0;
                     let current = model_snapshot().screen;
                     set_screen(if back { current.prev() } else { current.next() });
+                    invalidate(hwnd);
                 }
                 _ => {}
-            }
-            if matches!(code, 0x1B | 0x31 | 0x32 | 0x33 | 0x09) {
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
             }
             LRESULT(0)
         }
@@ -540,7 +1103,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if let Ok(mut cache) = ASSETS.lock() {
                 *cache = None;
             }
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+            invalidate(hwnd);
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -583,6 +1146,9 @@ fn main() {
         *slot = state_file;
     }
     let shared = state::new_shared();
+    if let Ok(mut model) = shared.lock() {
+        model.own_pid = std::process::id();
+    }
     let _ = SHARED.set(shared.clone());
 
     unsafe {
@@ -591,12 +1157,13 @@ fn main() {
             Ok(instance) => instance,
             Err(_) => return,
         };
+        let app_icon = load_app_icon();
         let class = w!("AuraPanel");
         let window_class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wndproc),
             hInstance: HINSTANCE(instance.0),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: CreateSolidBrush(BG),
             lpszClassName: class,
@@ -617,8 +1184,8 @@ fn main() {
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            scale(440, dpi),
-            scale(360, dpi),
+            scale(420, dpi),
+            scale(560, dpi),
             None,
             None,
             Some(HINSTANCE(instance.0)),
@@ -630,8 +1197,37 @@ fn main() {
         if hwnd.0.is_null() {
             return;
         }
+        // Barra de titulo oscura como el WPF: modo inmersivo + color de leyenda del tema.
+        let dark_mode = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark_mode).cast::<core::ffi::c_void>(),
+            u32::try_from(std::mem::size_of::<BOOL>()).unwrap_or(0),
+        );
+        let caption_color = BG;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&raw const caption_color).cast::<core::ffi::c_void>(),
+            u32::try_from(std::mem::size_of::<COLORREF>()).unwrap_or(0),
+        );
 
-        let _ = add_tray(hwnd);
+        // Icono en barra de tareas y Alt+Tab (WM_SETICON pequeno y grande).
+        let _ = SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(0)),
+            Some(LPARAM(app_icon.0 as isize)),
+        );
+        let _ = SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(1)),
+            Some(LPARAM(app_icon.0 as isize)),
+        );
+
+        let _ = add_tray(hwnd, app_icon);
 
         // Hilo del pipe: despierta a la ventana con UPDATE_MSG solo ante cambios.
         let hwnd_bits = hwnd.0 as usize;
@@ -649,5 +1245,50 @@ fn main() {
             DispatchMessageW(&message);
         }
         let _ = UpdateWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_layout, hit_pill, hit_tab, scale};
+    use crate::state::Screen;
+    use aura_probe::corpus::Mode;
+
+    #[test]
+    fn layout_fits_wpf_window_at_96dpi() {
+        let layout = compute_layout(420, 560, 96, Screen::Estado);
+        assert_eq!(layout.header.bottom - layout.header.top, 120);
+        assert!(layout.pills[0].right > layout.pills[0].left);
+        assert!(layout.detail.bottom > layout.detail.top);
+        assert!(layout.spark.bottom <= layout.footer.top);
+        assert!(layout.tabs[2].right <= layout.detail.right);
+    }
+
+    #[test]
+    fn layout_scales_with_dpi() {
+        let layout = compute_layout(630, 840, 144, Screen::Bateria);
+        assert_eq!(layout.header.bottom - layout.header.top, scale(120, 144));
+        assert_eq!(layout.ring.right - layout.ring.left, scale(76, 144));
+    }
+
+    #[test]
+    fn hit_testing_finds_pills_and_tabs() {
+        let layout = compute_layout(420, 560, 96, Screen::Estado);
+        let pill = layout.pills[2];
+        let hit = hit_pill(
+            &layout,
+            (pill.left + pill.right) / 2,
+            (pill.top + pill.bottom) / 2,
+        );
+        assert_eq!(hit, Some(Mode::Eco));
+        let tab = layout.tabs[1];
+        let hit = hit_tab(
+            &layout,
+            (tab.left + tab.right) / 2,
+            (tab.top + tab.bottom) / 2,
+        );
+        assert_eq!(hit, Some(Screen::Bateria));
+        assert_eq!(hit_pill(&layout, 1, 1), None);
+        assert_eq!(hit_tab(&layout, 1, 1), None);
     }
 }
