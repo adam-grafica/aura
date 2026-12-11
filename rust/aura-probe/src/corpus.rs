@@ -156,6 +156,84 @@ impl SampleSensors {
     }
 }
 
+impl SampleSensors {
+    /// Inverso de `to_snapshot`, con las mismas reglas que `CorpusSensors.From`
+    /// del oraculo: los centinelas de sin-dato (bateria y brillo en -1, pid 0 o
+    /// negativo) se escriben como null, los motivos de limitacion solo van si
+    /// hay lectura, y todo flotante no finito se graba como null (JSON no
+    /// admite NaN ni infinitos).
+    #[must_use]
+    pub fn from_snapshot(s: &Sensors) -> Self {
+        fn finite(v: f64) -> Option<f64> {
+            if v.is_finite() { Some(v) } else { None }
+        }
+        Self {
+            source: s.source,
+            battery_percent: (s.battery_percent >= 0).then_some(s.battery_percent),
+            discharge_rate_mw: s.discharge_rate_mw,
+            cpu_total_percent: finite(s.cpu_total_percent),
+            foreground_cpu_percent: finite(s.foreground_cpu_percent),
+            foreground_pid: (s.foreground_pid > 0).then_some(s.foreground_pid),
+            foreground_exe: s.foreground_exe.clone(),
+            user_active: Some(s.user_active),
+            idle_seconds: finite(s.idle_seconds),
+            brightness_percent: (s.brightness_percent >= 0).then_some(s.brightness_percent),
+            temperature_c: s.temperature_c.and_then(finite),
+            throttle_reasons: if s.throttle_known {
+                s.throttle_reasons
+            } else {
+                None
+            },
+            throttle_known: s.throttle_known,
+            cpu_queue_length: s.cpu_queue_length.and_then(finite),
+            dpc_percent: s.dpc_percent.and_then(finite),
+            process_count: s.process_count,
+        }
+    }
+
+    /// Objeto sensors de una linea de muestra, con el orden y los nombres
+    /// del oraculo en el `JSONL` (`CorpusSensors`).
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        fn opt_i32(v: Option<i32>) -> String {
+            v.map_or_else(|| "null".to_string(), |x| x.to_string())
+        }
+        fn opt_u32(v: Option<u32>) -> String {
+            v.map_or_else(|| "null".to_string(), |x| x.to_string())
+        }
+        fn opt_f64(v: Option<f64>) -> String {
+            v.map_or_else(|| "null".to_string(), |x| format!("{x}"))
+        }
+        fn opt_bool(v: Option<bool>) -> String {
+            v.map_or_else(|| "null".to_string(), |x| x.to_string())
+        }
+        let source = match self.source {
+            Some(Source::Ac) => "\"Ac\"",
+            Some(Source::Battery) => "\"Battery\"",
+            None => "null",
+        };
+        format!(
+            "{{\"source\":{},\"batteryPercent\":{},\"dischargeRateMw\":{},\"cpuTotalPercent\":{},\"foregroundCpuPercent\":{},\"foregroundPid\":{},\"foregroundExe\":{},\"userActive\":{},\"idleSeconds\":{},\"brightnessPercent\":{},\"temperatureC\":{},\"throttleReasons\":{},\"throttleKnown\":{},\"cpuQueueLength\":{},\"dpcPercent\":{},\"processCount\":{}}}",
+            source,
+            opt_i32(self.battery_percent),
+            opt_u32(self.discharge_rate_mw),
+            opt_f64(self.cpu_total_percent),
+            opt_f64(self.foreground_cpu_percent),
+            opt_i32(self.foreground_pid),
+            crate::json::opt_str(&self.foreground_exe),
+            opt_bool(self.user_active),
+            opt_f64(self.idle_seconds),
+            opt_i32(self.brightness_percent),
+            opt_f64(self.temperature_c),
+            opt_u32(self.throttle_reasons),
+            self.throttle_known,
+            opt_f64(self.cpu_queue_length),
+            opt_f64(self.dpc_percent),
+            opt_u32(self.process_count),
+        )
+    }
+}
+
 /// Modo que veía el gobernador antes de decidir.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {

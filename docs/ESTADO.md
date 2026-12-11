@@ -180,10 +180,10 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 
 ### 6.2 R5 — sombra de 72 h
 
-- Ambos motores en paralelo: el .NET gobierna, el Rust solo decide (dry-run).
-- Cero divergencias de decisión en 72 h; si hay 3 fallos en 24 h, se revierte solo.
-- Requiere una traza de decisión exportable por ambos lados y un supervisor que compare.
-- El .NET no se retira hasta pasar esta puerta.
+- **Supervisor implementado (2026-12-10):** `aura-probe shadow` decide en seco (dry-run) a 1 Hz con los sensores reales y escribe una traza corpus v1 (cabecera integra: SHA-256 y serializacion canonica del oraculo reproducidos, con test contra el vector del corpus smoke). Cada 1800 muestras, el `Aura.exe` instalado verifica esa misma traza con `corpus --verify` (entradas identicas, 14 campos); 3 rondas con desaciertos en 24 h detienen la sombra sola (exit 3). Smoke en vivo: 8 muestras, integra, 0 desaciertos. Tests: 103+5 en verde, clippy limpio.
+- **Reloj corriendo:** lanzada el 2026-12-10 22:14:46 (-03:00), PID 2208, hasta el 2026-12-13 ~22:14. Traza y diario en `%LOCALAPPDATA%\Aura\shadow\run-20261211` (`shadow-1796951685.jsonl`, `shadow.log`, `verify-last.txt` por ronda, `shadow-summary.json` al cierre). Verifica cada 30 min sobre el archivo completo.
+- Alcance honesto v1: modo Auto y configuracion por defecto; los cambios de modo desde el panel quedan fuera de esta sombra.
+- El .NET no se retira hasta pasar esta puerta (cero desaciertos en las 72 h).
 
 ### 6.3 R6 — panel Rust
 
@@ -396,4 +396,5 @@ del arranque oculto y commitear el trabajo de branding/icono/arranque + este inf
 - **2026-12-10:** WiFi corregido y verificado: 109 ciclos sin reconexión forzada, WLAN 8003 = 0 (informe wifi-intermitente).
 - **2026-12-10:** shell del harness corregido por la vía documentada (`shell` = powershell.EXE vía PATCH de config, reversible); verificado por API y `tools.shell`. Arranque oculto verificado (OK) tras el fix.
 - **2026-12-10:** hueco de R4 cerrado: el daemon Rust reactiva el plan Aura cada 60 s en modo real (paridad con el oráculo); 97+5 tests y clippy en verde.
+- **2026-12-10:** R5 implementada y lanzada (72 h, PID 2208): supervisor `aura-probe shadow` con verificacion del oraculo instalado sobre entradas identicas y parada automatica ante divergencias.
 - Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.

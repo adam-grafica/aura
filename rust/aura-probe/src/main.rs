@@ -34,6 +34,7 @@ fn main() {
         "replay" => replay(&args),
         "remote" => remote(&args),
         "daemon" => daemon(&args),
+        "shadow" => shadow(&args),
         "version" | "--version" | "-V" => version(),
         other => {
             eprintln!("subcomando desconocido: {other}");
@@ -44,7 +45,7 @@ fn main() {
                  stream [--hz N] [--seconds N] [--wait-ms N] | replay --corpus <ruta> [--json] \
                  | remote [--seconds N] [--no-display] [--persist] [--off] [--data-dir PATH] \
                  | daemon [--dry-run|--apply] [--pipe NAME] [--mutex NAME] [--data-dir PATH] \
-                   [--seconds N] [--stats] | version]"
+                   [--seconds N] [--stats] | shadow [--seconds N] [--oracle PATH] [--out-dir PATH] [--verify-every N] | version]"
             );
             2
         }
@@ -317,6 +318,36 @@ fn remote(args: &[String]) -> i32 {
 
 /// Daemon nativo. Sin `--apply` usa nombres de desarrollo y un directorio aparte:
 /// así una prueba nunca pisa el estado del producto instalado.
+fn shadow(args: &[String]) -> i32 {
+    let seconds = value_of(args, "--seconds")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(259_200);
+    let oracle = value_of(args, "--oracle").map_or_else(
+        || PathBuf::from(r"C:\Program Files\Aura\Aura.exe"),
+        PathBuf::from,
+    );
+    let out_dir = value_of(args, "--out-dir").map_or_else(
+        || {
+            std::env::current_dir()
+                .unwrap_or_default()
+                .join("artifacts")
+                .join("shadow")
+        },
+        PathBuf::from,
+    );
+    let verify_every = value_of(args, "--verify-every")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(300);
+    aura_probe::shadow::run(&aura_probe::shadow::ShadowOptions {
+        seconds,
+        oracle,
+        out_dir,
+        verify_every,
+    })
+}
+
 fn daemon(args: &[String]) -> i32 {
     let apply = has_flag(args, "--apply") && !has_flag(args, "--dry-run");
     let mut options = if apply {

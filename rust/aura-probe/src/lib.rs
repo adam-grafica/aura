@@ -18,5 +18,6 @@ pub mod daemon;
 pub mod engine;
 pub mod json;
 pub mod sensors;
+pub mod shadow;
 pub mod snapshot;
 mod time;
