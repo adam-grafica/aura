@@ -1,6 +1,6 @@
 # Aura — Estado del proyecto
 
-> Documento vivo · Última actualización: **2026-12-09**
+> Documento vivo · Última actualización: **2026-12-10**
 >
 > Responde tres preguntas: qué se construyó, qué falta y qué conviene hacer después.
 > La evidencia está en `docs/reports/`; el diseño de producto, en
@@ -224,6 +224,21 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 - Vatios de W2 sin medir; soak térmico W3 pendiente; cuelgue de 47 h sin reproducir.
 - Segundo equipo, CI/remoto, firma y SDK .NET 8 en el entorno de desarrollo.
 
+### 6.8 Arranque oculto y branding (2026-12-10)
+
+- `aura-tray-start` compilado, `fmt` y `clippy` limpios; en copia temporal el panel queda
+  oculto en **1,15 s** y el proceso sigue vivo con `MainWindowHandle=0`.
+- El VBS del daemon se validó con una consola inocua: la ventana existe pero nace
+  `visible=False`; es el mecanismo correcto para `Aura.exe --daemon`.
+- Icono multirresolución y lockup generados con Pillow; el detalle está en
+  [`docs/BRANDING.md`](BRANDING.md).
+- `rcedit` y `UpdateResource` truncan el bundle single-file de .NET; quedan descartados y el
+  parcheador se niega a tocar PEs con overlay. El icono de los `.exe` .NET espera a R6/R7.
+- Instalador `scripts\install-hidden-start.ps1` preparado con respaldo, simulación y
+  `-Rollback`. **No aplicado: UAC sin aprobar.** La tarea sigue con
+  `Aura.exe --daemon`, no existe el VBS y no se copió el lanzador.
+- Detalle y evidencia: [`docs/reports/2026-12-10-arranque-icono.md`](reports/2026-12-10-arranque-icono.md).
+
 ## 7. Riesgos y bloqueos
 
 1. **Producto instalado activo.** Cualquier prueba real de aplicación o reversión choca con el
@@ -240,6 +255,9 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 6. **Sin firma ni CI.** SmartScreen avisará; no hay puerta remota.
 7. **Cuelgue de 47 h sin reproducir.** El watchdog .NET lo cubre, pero la causa raíz no está
    identificada.
+8. **UAC sin aprobar en la sesión actual.** El arranque oculto está preparado y probado en
+   copia, pero no se puede escribir en `C:\Program Files\Aura` ni cambiar `Aura Agent` sin
+   elevación. No se ha aplicado nada; el producto sigue mostrando la consola al iniciar.
 
 ## 8. Cómo verificar hoy
 
@@ -264,6 +282,7 @@ coordinada.
 
 | Orden | Acción | Por qué | Riesgo |
 |---|---|---|---|
+| 0 | **Aplicar arranque oculto con UAC** | Elimina la consola visible y deja el panel en bandeja | Bajo; respaldo y rollback listos |
 | 1 | **Ventana coordinada R4** (programada) | Cierra la puerta formal: panel WPF, reinicio, `--apply`, reversión | Medio; requiere respaldo |
 | 2 | Línea base en batería (3×60 s) | Confirma el presupuesto P3 en el peor caso | Bajo |
 | 3 | R5 sombra 72 h | Autoriza el cambio de testigo | Medio; necesita traza |
@@ -326,11 +345,54 @@ esta metodología.
 
 Detalle completo: `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 
-## 11. Registro de este documento
+## 11. Verificación WiFi post-fix (2026-12-10, 21:04)
+
+Causa raíz confirmada y corregida el mismo día: el watchdog `WiFi-Watchdog`
+(`C:\ProgramData\WiFiRecovery\wifi_autorecover.ps1`, SYSTEM, cada 2 min) ejecutaba
+`netsh wlan connect name="Famili adam"` aunque la sesión ya estuviera establecida,
+forzando desasociación/reasociación (WLAN 8003, ReasonCode 3) cada ~2 min y cortando las
+sesiones SSH. Detalle y reversión (`rollback.ps1`): `docs/reports/2026-12-10-wifi-intermitente.md`.
+
+| Medición (log `wifi_autorecover.log`) | Antes del fix (2026-12-10) | Tras el fix (17:26 → 21:04) |
+|---|---:|---:|
+| Ciclos del watchdog | 519 | 109 |
+| «Conectado a» (reconexión forzada) | 518 | **0** |
+| «se OMITE netsh wlan connect» (sesión ya activa) | 0 | **109** |
+| WLAN 8003 (3 min) | cada ciclo | 0 (108 de 109 mediciones; la única 1 fue a las 17:26:06, ventana que aún incluía el corte previo de las 17:24) |
+
+Último ciclo verificado: `2026-12-10 21:04:05`, `WLAN 8003 (3 min): 0`, SSID `Famili adam`,
+medio conectado. No se tocó el router, el driver, el plan de energía ni Aura: el cambio es
+solo la condición «conectar solo si no hay sesión activa» en el watchdog, con respaldo
+`wifi_autorecover.ps1.orig-20261210-172550.bak`.
+
+Pendiente (bloqueado por el shell del harness, ver §12): ejecutar `scripts\verify-startup.ps1`
+del arranque oculto y commitear el trabajo de branding/icono/arranque + este informe.
+
+## 12. Corrección del shell del harness (2026-12-10, solución documentada)
+
+**Síntoma.** `tools.shell` y la API `session.shell` fallaban siempre: `failed to spawn …\WindowsApps\pwsh.exe: Acceso denegado (os error 5)`.
+
+**Causa.** Sin campo `shell` en la config global, el default en Windows es `pwsh`, resuelto al alias MSIX de WindowsApps, roto en esta máquina: el alias y el `pwsh.exe` interno del paquete (`Microsoft.PowerShell_8wekyb3d8bbwe`) dan `EACCES` a `stat`, y no existe PowerShell 7 MSI (`C:\Program Files\PowerShell\7\pwsh.exe` = ENOENT). Único ejecutable real: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` (454 656 B).
+
+**Fuentes oficiales.** Schema `https://opencode.ai/config.json`: `shell` = «Default shell to use for terminal and shell tool execution» (string). Docs `/docs/config/` §Shell: «Set the shell used by the terminal and shell tools». Docs `/docs/server/`: `GET /api/config/shell` lista shells aceptables (incluye `powershell.EXE` de System32, `acceptable: true`) y `PATCH /api/experimental/config` admite `Config.Patch.shell: string | null`. Reproducción previa por API oficial: `POST /api/session/{id}/shell` → 503 con el mismo EACCES (`service: shell`).
+
+**Cambio aplicado (con OK del usuario).** `PATCH /api/experimental/config` con `{"shell":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.EXE"}` → 204; campo presente en disco (`~/.config/opencode/opencode.json`) y en la config efectiva (`GET /api/config`). **Revertir:** `PATCH {"shell": null}`.
+
+**Verificación.** `POST /api/session/{sonda}/shell` → 204 y salida `OPCODE-MARKER-42` en el mensaje shell; `tools.shell` → `PS 5.1.26100.7271`, marcador correcto, exit 0. Los scripts a ejecutar (`verify-startup.ps1`, `install-hidden-start.ps1`) no contienen sintaxis exclusiva de PS7 (0× `??`, 0× `&&`/`||`, 0 ternarios).
+
+**Descartado expresamente.** Reutilizar el watchdog WiFi (cron de 2 min, SYSTEM) como runner: ese patrón periódico ya causó el incidente WiFi y es inaceptable. Shims `pwsh.cmd`: inútiles, el resolver busca el `.exe` del alias. Instalar PS7 MSI: posible mejora futura (apuntar `shell` a `Program Files\PowerShell\7\pwsh.exe`), no necesaria hoy.
+
+**Arranque oculto verificado tras la corrección** (`scripts\verify-startup.ps1`, exit 0): `CONSOLA_VISIBLE=NO`, `PANEL_EN_BANDEJA=SI`, `ARRANQUE_OCULTO=OK`, `PANEL_ARRANQUE=OK`; plan `3f145968-4a13-42e6-b27d-15453dbd871f`, brillo 90, snapshot `F09433AA…0CD4` idéntico a la copia R4.
+
+## 13. Registro de este documento
 
 - **2026-12-09:** primera versión. Cierra R4 en lo verificable y fija el orden R5–R8.
 - **2026-12-10:** presupuesto de memoria medido, consulta de diseño eliminada y puerta de
   regresión añadida. P3 redefinido con el suelo de PDH delante.
 - **2026-12-10:** prototipo del panel nativo medido (R6): 78–119 ms, 15,7–16,5 MiB y 2,3 MiB
   privados; Win32 nativo elegido frente a egui/Slint por coste.
+- **2026-12-10:** arranque oculto preparado y probado en copia; bloqueado por UAC. Icono y
+  lockup de marca listos; los PEs single-file de .NET no se parchean.
+- **2026-12-10:** WiFi corregido y verificado: 109 ciclos sin reconexión forzada, WLAN 8003 = 0 (informe wifi-intermitente).
+- **2026-12-10:** shell del harness corregido por la vía documentada (`shell` = powershell.EXE vía PATCH de config, reversible); verificado por API y `tools.shell`. Arranque oculto verificado (OK) tras el fix.
 - Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.

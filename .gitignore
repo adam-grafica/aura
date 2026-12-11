@@ -9,3 +9,7 @@ artifacts/*
 artifacts/corpus/*
 !artifacts/corpus/aura-corpus-2026-12-08-ac-600s.jsonl
 TestResults/
+
+# Rust y Python
+target/
+__pycache__/
