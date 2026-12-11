@@ -904,6 +904,7 @@ fn install_steps(
         copy_with_retry(source_exe, target_exe)?;
         ctx.files_copied = true;
     }
+    terminate_processes_for_path(&ctx.prefix.join("panel").join("Aura.Panel.exe"));
     copy_with_retry(
         panel_source,
         &ctx.prefix.join("panel").join("Aura.Panel.exe"),
@@ -912,6 +913,21 @@ fn install_steps(
     let icon_source = payload_root.join("aura.ico");
     if icon_source.is_file() {
         let _ = fs::copy(&icon_source, ctx.prefix.join("panel").join("aura.ico"));
+    }
+    {
+        let guia_source = payload_root.join("guia");
+        if guia_source.is_dir() {
+            if let Ok(entries) = fs::read_dir(&guia_source) {
+                let guia_target = ctx.prefix.join("guia");
+                let _ = fs::create_dir_all(&guia_target);
+                for entry in entries.flatten() {
+                    let from = entry.path();
+                    if from.is_file() {
+                        let _ = fs::copy(&from, guia_target.join(entry.file_name()));
+                    }
+                }
+            }
+        }
     }
     {
         let vbs_target = ctx.prefix.join("Aura.hidden.vbs");
@@ -1026,7 +1042,42 @@ fn install_steps(
         "Recomendacion: en Configuracion de Windows deja el modo de energia en Equilibrado (bateria) y el Ahorro de bateria en Nunca; Aura ya gobierna el ahorro y la fluidez."
     );
     println!("Guia completa: docs/GUIA-WINDOWS.md dentro del repositorio (o LEEME.txt del ZIP).");
+    if !options.skip_tasks {
+        open_guide(&ctx.prefix);
+    }
     Ok(())
+}
+
+/// Abre la guia de Windows con capturas reales al terminar de instalar, en
+/// la sesion del usuario, para que el ajuste de 2 clics quede visto.
+/// Best-effort: si no se puede abrir, la ruta queda impresa en consola.
+fn open_guide(prefix: &Path) {
+    let guide = prefix.join("guia").join("GUIA-WINDOWS.md");
+    if !guide.is_file() {
+        return;
+    }
+    println!(
+        "Abriendo la guia de ajustes de Windows: {}",
+        guide.display()
+    );
+    let file_w = wide(&guide.to_string_lossy());
+    let verb_w = wide("open");
+    let dir_w = wide(&prefix.display().to_string());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: HWND::default(),
+        lpVerb: PCWSTR(verb_w.as_ptr()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: PCWSTR::null(),
+        lpDirectory: PCWSTR(dir_w.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        hInstApp: HINSTANCE::default(),
+        ..Default::default()
+    };
+    if unsafe { ShellExecuteExW(&mut info) }.is_ok() && !info.hProcess.0.is_null() {
+        let _ = unsafe { CloseHandle(info.hProcess) };
+    }
 }
 
 fn start_installed(

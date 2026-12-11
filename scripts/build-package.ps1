@@ -29,12 +29,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "cargo build aura-panel fallo ($LASTEXITCODE)" }
 
     $staging = Join-Path $OutDir "rust\staging"
-    if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+    if (Test-Path $staging) {
+        # La carpeta puede estar abierta en el Explorador: se vacia el contenido
+        # (archivos y subcarpetas) sin borrar la propia carpeta staging.
+        Get-ChildItem $staging -Recurse -File | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem $staging -Recurse -Directory | Sort-Object FullName -Descending | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
     New-Item -ItemType Directory -Force -Path (Join-Path $staging "panel") | Out-Null
 
     Copy-Item $probeExe (Join-Path $staging "Aura.exe") -Force
     Copy-Item $panelExe (Join-Path $staging "panel\Aura.Panel.exe") -Force
     Copy-Item (Join-Path $root "assets\branding\aura.ico") (Join-Path $staging "aura.ico") -Force
+    $guiaDir = Join-Path $staging "guia"
+    New-Item -ItemType Directory -Force -Path $guiaDir | Out-Null
+    Copy-Item (Join-Path $root "docs\GUIA-WINDOWS.md") (Join-Path $guiaDir "GUIA-WINDOWS.md") -Force
+    Copy-Item (Join-Path $root "assets\guide\*.png") $guiaDir -Force
 
     $leeme = @"
 Aura 0.0.1 (Rust) - Windows 11 x64

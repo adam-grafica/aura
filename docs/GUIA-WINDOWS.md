@@ -44,6 +44,18 @@ Si Windows insiste con el aviso de huella de carbono, ignorarlo: con Aura
 el ahorro lo hace el gobernador por demanda, no los topes fijos de esta
 pagina.
 
+## Como se ve en tu Windows (capturas reales)
+
+Asi se ve la pagina donde hay que tocar, tal cual, en un equipo ya configurado con Aura:
+
+![Energia y bateria](assets/guide/energia-bateria.png)
+
+Arriba: modo de energia (CA Maximo rendimiento vale; en bateria pon Equilibrado) y los tiempos ya correctos del plan Aura. Abajo, «Ahorro de energia: Se activa a las 30 %» — ese desplegable va en **Nunca**.
+
+![Recomendaciones de energia](assets/guide/recomendaciones.png)
+
+La pagina de Recomendaciones: **no aplicar ninguna** ni «Aplicar todo» (el modo de eficiencia forzaria el overlay Eco contra la demanda, y suspender a los 3 minutos cortaria el trabajo; apagar pantalla a los 3 minutos en bateria ya es el valor de Aura).
+
 ## Si Windows te pisa el overlay (Ahorro de bateria)
 
 Aura corrige solo cualquier cambio externo del overlay en su chequeo de
