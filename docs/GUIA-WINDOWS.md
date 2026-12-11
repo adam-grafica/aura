@@ -27,6 +27,23 @@ maquina (Dell Latitude 5400, Windows 11):
 4. A los 3 min se apaga la pantalla, a los 15 min duerme y a los 20 min
    hiberna (consumo casi cero). Al volver, todo sigue donde estaba.
 
+## La pagina «Recomendaciones de energia»: no aplicar ninguna
+
+Configuracion > Sistema > Energia y bateria > Recomendaciones de energia
+propone cambios genericos de Windows. Con Aura **no se aplica ninguno de
+los que piden accion** (y nunca el boton «Aplicar todo»):
+
+| Recomendacion de Windows | Que hacer | Por que |
+|---|---|---|
+| Modo de energia = mejor eficiencia energetica | **Ignorar** (dejar Equilibrado en bateria) | Fijaria el overlay Eco siempre y pelearia con la salida a Rendimiento por demanda de Aura. |
+| Suspender a los 3 minutos | **Ignorar** | Son 3 minutos con cualquier pausa: cortaria descargas, actualizaciones y tareas largas. El valor de Aura en bateria es dormir a los 15 min (y apagar la pantalla a los 3, que es donde se ahorra de verdad sin interrumpir procesos). |
+| Apagar la pantalla a los 3 minutos | **Ignorar** (ya esta) | En bateria el plan Aura ya apaga la pantalla a los 3 min; en corriente alterna son 10 min a proposito. Aplicar no cambia nada util y el texto confunde CA con DC. |
+| Modo oscuro / brillo eficiente / protector desactivado / USB al apagar pantalla | Ya estan en verde: **dejar** | Son compatibles; el brillo eficiente ya cuenta el 55 % DC de Aura. Solo revisa lo de USB si cargas algo por USB con la pantalla apagada. |
+
+Si Windows insiste con el aviso de huella de carbono, ignorarlo: con Aura
+el ahorro lo hace el gobernador por demanda, no los topes fijos de esta
+pagina.
+
 ## Que no hacer
 
 - No activistas el Ahorro de bateria de Windows «por si acaso»: con Aura va
