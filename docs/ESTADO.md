@@ -181,7 +181,8 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 ### 6.2 R5 — sombra de 72 h
 
 - **Supervisor implementado (2026-12-10):** `aura-probe shadow` decide en seco (dry-run) a 1 Hz con los sensores reales y escribe una traza corpus v1 (cabecera integra: SHA-256 y serializacion canonica del oraculo reproducidos, con test contra el vector del corpus smoke). Cada 1800 muestras, el `Aura.exe` instalado verifica esa misma traza con `corpus --verify` (entradas identicas, 14 campos); 3 rondas con desaciertos en 24 h detienen la sombra sola (exit 3). Smoke en vivo: 8 muestras, integra, 0 desaciertos. Tests: 103+5 en verde, clippy limpio.
-- **Reloj corriendo:** lanzada el 2026-12-10 22:14:46 (-03:00), PID 2208, hasta el 2026-12-13 ~22:14. Traza y diario en `%LOCALAPPDATA%\Aura\shadow\run-20261211` (`shadow-1796951685.jsonl`, `shadow.log`, `verify-last.txt` por ronda, `shadow-summary.json` al cierre). Verifica cada 30 min sobre el archivo completo.
+- **Traspaso a Rust gobernando (2026-12-11):** por decision del usuario el Rust gobierna desde el 2026-12-11 01:54 (-03:00) tras instalarlo elevado (ver informe de traspaso); la sombra continua en paralelo contra la copia respaldada del oraculo .NET hasta el 2026-12-13 22:14:46 (-03:00), con dos trazas por el reinicio de las 00:49 (9233 muestras y 5 rondas OK en la primera) y parada automatica intacta. Detalle y rollback documentados en `docs/reports/2026-12-11-traspaso-rust.md`.
+- **Reloj corriendo:** 2026-12-13 ~22:14. Traza y diario en `%LOCALAPPDATA%\Aura\shadow\run-20261211` (`shadow-1796951685.jsonl`, `shadow.log`, `verify-last.txt` por ronda, `shadow-summary.json` al cierre). Verifica cada 30 min sobre el archivo completo.
 - Alcance honesto v1: modo Auto y configuracion por defecto; los cambios de modo desde el panel quedan fuera de esta sombra.
 - El .NET no se retira hasta pasar esta puerta (cero desaciertos en las 72 h).
 
@@ -201,7 +202,7 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 ### 6.4 R7 — instalador Rust y paquete final
 
 - **Instalador nativo implementado (2026-12-10):** subcomandos `install`/`uninstall`/`ensure` en el propio daemon Rust: snapshot reutilizable, plan Aura Dynamic (duplicado de Equilibrado + los valores estaticos del oraculo, GUIDs auditados 16/16), tareas Agent+Ensure por XML+schtasks, VBS oculto, clave Run del panel, entrada de desinstalacion, rollback ante fallos y auto-elevacion UAC. Paquete con `scripts\build-package.ps1`: ZIP de **538957 bytes (0,51 MB)**, SHA-256 `c04fdcbb…` (el producto .NET instalado ocupa ~230 MB). Smoke completo (dry-run, instalacion temporal, ensure en ambos casos, desinstalacion con purga) en verde y produccion intacta; detalle en `docs/reports/2026-12-10-r7-instalador.md`.
-- Pendiente: instalacion elevada completa en ventana coordinada (como R4), prueba en **VM limpia** (instalar, reiniciar y desinstalar sin rastro), icono incrustado en los .exe (sin rc.exe/Windows SDK en este entorno; el panel ya carga aura.ico junto al exe) y firma de codigo (300-400 EUR/ano, sin signtool aqui) + CI.
+- **Instalacion elevada real ejecutada (2026-12-11):** el Rust gobierna desde Program Files (daemon + panel de bandeja) tras el traspaso con respaldo completo del .NET; quedan los restos .bak-r7 y los archivos del panel .NET sin ejecutar para R8. Pendiente: prueba en **VM limpia** (instalar, reiniciar y desinstalar sin rastro), icono incrustado en los .exe (sin rc.exe/Windows SDK en este entorno; el panel ya carga aura.ico junto al exe) y firma de codigo (300-400 EUR/ano, sin signtool aqui) + CI.
 
 ### 6.5 R8 — retirar .NET
 
@@ -401,4 +402,5 @@ del arranque oculto y commitear el trabajo de branding/icono/arranque + este inf
 - **2026-12-10:** R6 paso 1 listo: cliente publico del pipe v1 en aura-probe (PipeClient + parser de Status/Reply), probado contra el servidor real; falta la UI.
 - **2026-12-10:** R6 panel completo: crate aura-panel (bandeja, 3 pantallas, teclado, DPI) conectado al pipe v1 y medido (arranque ~100 ms, WS ~9,5 MB); informe r6-panel. Pendiente revision visual e icono incrustado.
 - **2026-12-10:** R7 instalador Rust implementado (install/uninstall/ensure en el daemon) y paquete ZIP de 0,51 MB verificado con smoke completo; informe r7-instalador. Pendiente: instalacion elevada en ventana, VM limpia, icono incrustado y firma.
+- **2026-12-11:** traspaso a Rust gobernando tras tres incidentes del instalador corregidos en directo (relanzamiento sin subcomando, subgrupo de VideoIdle y rollback demasiado amplio con remediacion del plan); sombra R5 relanzada contra el oraculo respaldado. Informe traspaso-rust.
 - Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.

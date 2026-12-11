@@ -21,10 +21,13 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Power::{PowerWriteACValueIndex, PowerWriteDCValueIndex};
-use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+};
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR, PWSTR};
 
 use crate::actuators::snapshot::{ActuatorSnapshot, format_scheme, parse_scheme, scheme_exists};
 use crate::corpus::parse_iso8601;
@@ -49,6 +52,7 @@ mod ids {
     pub const SUB_PROCESSOR: &str = "54533251-82be-4824-96c1-47b60b740d00";
     pub const SUB_SLEEP: &str = "238c9fa8-0aad-41ed-83f4-97be242c8f20";
     pub const SUB_BUTTONS: &str = "4f971e89-eebd-4455-a8de-9e59040e7347";
+    pub const SUB_VIDEO: &str = "7516b95f-f776-4464-8c53-06167f40cc99";
     pub const PROCESSOR_MIN: &str = "893dee8e-2bef-41e0-89c6-b55d0929964c";
     pub const PROCESSOR_MAX: &str = "bc5038f7-23e0-4960-96da-33abaf5935ec";
     pub const ENERGY_PERF_PREFERENCE: &str = "36687f9e-e3a5-4dbf-b1dc-15eb381c6863";
@@ -201,10 +205,10 @@ fn list_schemes() -> Result<Vec<(GUID, String)>, String> {
 // ---------------------------------------------------------------------------
 // Plan de energia Aura
 
-fn ensure_aura_plan() -> Result<GUID, String> {
+fn ensure_aura_plan() -> Result<(GUID, bool), String> {
     for (guid, name) in list_schemes()? {
         if name.eq_ignore_ascii_case(AURA_PLAN_NAME) {
-            return Ok(guid);
+            return Ok((guid, false));
         }
     }
     let (code, output) = run_capture("powercfg.exe", &["/duplicatescheme", BALANCED_GUID])?;
@@ -223,7 +227,8 @@ fn ensure_aura_plan() -> Result<GUID, String> {
             "Plan autogestionado por Aura",
         ],
     );
-    parse_scheme(&guid_text).ok_or_else(|| "GUID duplicado ilegible".to_string())
+    let guid = parse_scheme(&guid_text).ok_or_else(|| "GUID duplicado ilegible".to_string())?;
+    Ok((guid, true))
 }
 
 /// Valores estaticos del plan, campo a campo como `ApplyStaticValuesAsync` del
@@ -233,7 +238,7 @@ fn static_values() -> Vec<(&'static str, &'static str, Option<u32>, Option<u32>)
         BATTERY_ACTION_CRITICAL, BATTERY_LEVEL_LOW, CORE_PARKING_MAX, CORE_PARKING_MIN,
         ENERGY_PERF_PREFERENCE, HIBERNATE_IDLE, PERFORMANCE_BOOST_MODE, PERFORMANCE_BOOST_POLICY,
         PROCESSOR_MAX, PROCESSOR_MIN, RTC_WAKE, STANDBY_IDLE, SUB_BUTTONS, SUB_PROCESSOR,
-        SUB_SLEEP, VIDEO_IDLE,
+        SUB_SLEEP, SUB_VIDEO, VIDEO_IDLE,
     };
     vec![
         (SUB_PROCESSOR, PROCESSOR_MIN, Some(5), Some(5)),
@@ -243,7 +248,7 @@ fn static_values() -> Vec<(&'static str, &'static str, Option<u32>, Option<u32>)
         (SUB_PROCESSOR, PERFORMANCE_BOOST_POLICY, Some(60), Some(40)),
         (SUB_PROCESSOR, CORE_PARKING_MIN, Some(100), Some(50)),
         (SUB_PROCESSOR, CORE_PARKING_MAX, Some(100), Some(100)),
-        (SUB_SLEEP, VIDEO_IDLE, Some(600), Some(180)),
+        (SUB_VIDEO, VIDEO_IDLE, Some(600), Some(180)),
         (SUB_SLEEP, STANDBY_IDLE, Some(1800), Some(900)),
         (SUB_SLEEP, HIBERNATE_IDLE, Some(0), Some(1200)),
         (SUB_SLEEP, RTC_WAKE, Some(1), Some(0)),
@@ -252,7 +257,11 @@ fn static_values() -> Vec<(&'static str, &'static str, Option<u32>, Option<u32>)
     ]
 }
 
-fn apply_static_values(plan: &GUID) -> Result<(), String> {
+fn apply_static_values(plan: &GUID, journal: &Journal) -> Result<(), String> {
+    // El oraculo desestima el bool de cada escritura: un ajuste que Windows no
+    // encuentra en ese subgrupo no debe abortar la instalacion. Se avisa en el
+    // diario y se continua (el plan conserva el valor del duplicado).
+    let mut failures = 0u32;
     for (sub, setting, ac, dc) in static_values() {
         let sub_guid = parse_scheme(sub).ok_or("GUID de subgrupo invalido")?;
         let set_guid = parse_scheme(setting).ok_or("GUID de ajuste invalido")?;
@@ -262,8 +271,9 @@ fn apply_static_values(plan: &GUID) -> Result<(), String> {
                 PowerWriteACValueIndex(None, plan, Some(&sub_guid), Some(&set_guid), value)
             };
             if code.0 != 0 {
-                return Err(format!(
-                    "PowerWriteACValueIndex fallo con codigo {} en {setting}",
+                failures += 1;
+                journal.write(&format!(
+                    "Aviso: ajuste {setting} en AC no aplicado (codigo {}); el plan conserva el valor duplicado.",
                     code.0
                 ));
             }
@@ -274,11 +284,17 @@ fn apply_static_values(plan: &GUID) -> Result<(), String> {
                 PowerWriteDCValueIndex(None, plan, Some(&sub_guid), Some(&set_guid), value)
             };
             if code != 0 {
-                return Err(format!(
-                    "PowerWriteDCValueIndex fallo con codigo {code} en {setting}"
+                failures += 1;
+                journal.write(&format!(
+                    "Aviso: ajuste {setting} en DC no aplicado (codigo {code}); el plan conserva el valor duplicado."
                 ));
             }
         }
+    }
+    if failures > 0 {
+        journal.write(&format!(
+            "{failures} ajustes estaticos no se pudieron aplicar al plan."
+        ));
     }
     Ok(())
 }
@@ -476,7 +492,8 @@ fn quote_arg(arg: &str) -> String {
 fn relaunch_elevated(raw_args: &[String]) -> Result<(), i32> {
     let exe = std::env::current_exe().map_err(|_| 1)?;
     let exe_text = exe.to_string_lossy().into_owned();
-    let mut params: Vec<String> = raw_args.iter().skip(1).map(|a| quote_arg(a)).collect();
+    // raw_args llega con el subcomando en [0] (install/uninstall): se conserva entero.
+    let mut params: Vec<String> = raw_args.iter().map(|a| quote_arg(a)).collect();
     params.push("--elevated".to_string());
     let params_text = params.join(" ");
     let dir_text = exe
@@ -534,17 +551,88 @@ fn gate_elevation(needs: bool, elevated_flag: bool, raw_args: &[String]) -> Resu
 #[allow(clippy::struct_excessive_bools)]
 struct InstallCtx {
     prefix: PathBuf,
-    data_dir: PathBuf,
-    snapshot_saved: bool,
     files_copied: bool,
     prefix_existed: bool,
     task_created: bool,
     run_set: bool,
     uninst_key_set: bool,
+    created_scheme: Option<GUID>,
+    activated_plan: bool,
+    original_scheme: Option<GUID>,
+    daemon_backup: Option<PathBuf>,
+    vbs_backup: Option<PathBuf>,
+    vbs_existed: bool,
 }
 
 fn snapshot_path(data_dir: &Path) -> PathBuf {
     data_dir.join("snapshot.json")
+}
+
+/// Termina los procesos que ejecutan exactamente el destino (el daemon
+/// anterior ocupando el binario a sobrescribir, p. ej. al migrar desde el
+/// producto .NET cuyo lanzador VBS deja el daemon huerfano y schtasks /end
+/// no lo alcanza). En el hijo elevado tiene permiso; sin el, se omite.
+fn terminate_processes_for_path(target: &Path) {
+    let own = std::process::id();
+    // SAFETY: snapshot de procesos de solo lectura; los handles se cierran siempre.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0),
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let pid = entry.th32ProcessID;
+                if pid != own {
+                    if let Ok(Some(path)) = query_image_name(pid) {
+                        if same_path(&path, target) {
+                            terminate_pid(pid);
+                        }
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+}
+
+fn query_image_name(pid: u32) -> Result<Option<PathBuf>, ()> {
+    // SAFETY: handle de consulta temporal, cerrado en todas las rutas.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|_| ())?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            handle,
+            windows::Win32::System::Threading::PROCESS_NAME_FORMAT(0),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(handle);
+        result.map_err(|_| ())?;
+        Ok(Some(PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        ))))
+    }
+}
+
+fn terminate_pid(pid: u32) {
+    // SAFETY: handle con acceso de terminacion sobre un pid del snapshot;
+    // se espera un maximo de 5 s y el handle se cierra siempre.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else {
+            return;
+        };
+        let _ = TerminateProcess(handle, 1);
+        let _ = WaitForSingleObject(handle, 5000);
+        let _ = CloseHandle(handle);
+    }
 }
 
 fn copy_with_retry(source: &Path, target: &Path) -> Result<(), String> {
@@ -579,14 +667,14 @@ fn journal_new(data_dir: &Path) -> Journal {
 fn prepare_snapshot(
     options: &InstallOptions,
     journal: &Journal,
-) -> Result<(StoredSnapshot, Option<GUID>), String> {
+) -> Result<(StoredSnapshot, Option<GUID>, Option<GUID>), String> {
     let path = snapshot_path(&options.data_dir);
     if let LoadOutcome::Loaded(existing) = snapshot_store::load(&path) {
         if let Some(guid) = existing.aura_scheme.as_deref().and_then(parse_scheme) {
             if scheme_exists(&guid) {
                 journal
                     .write("Snapshot existente reutilizado; no se sobrescribe el estado original.");
-                return Ok((existing, Some(guid)));
+                return Ok((existing, Some(guid), None));
             }
         }
     }
@@ -597,10 +685,12 @@ fn prepare_snapshot(
                 .to_string(),
         );
     }
-    let aura_plan = if options.skip_plan {
-        None
+    let (aura_plan, created_scheme) = if options.skip_plan {
+        (None, None)
     } else {
-        Some(ensure_aura_plan()?)
+        let (guid, created) = ensure_aura_plan()?;
+        let made = if created { Some(guid) } else { None };
+        (Some(guid), made)
     };
     let aura_text = aura_plan.as_ref().map(format_scheme);
     let stored = stored_from_capture(&captured, aura_text);
@@ -608,19 +698,16 @@ fn prepare_snapshot(
         .map_err(|e| format!("no se pudo crear {}: {e}", options.data_dir.display()))?;
     snapshot_store::save(&path, &stored)
         .map_err(|e| format!("no se pudo guardar el snapshot: {e}"))?;
-    Ok((stored, aura_plan))
+    Ok((stored, aura_plan, created_scheme))
 }
 
 fn rollback_install(ctx: &InstallCtx, journal: &Journal, options: &InstallOptions) {
+    // Solo se deshace lo que ESTA instalacion cambio: tareas y claves creadas,
+    // la activacion del plan (vuelve al original capturado), el plan si lo creo
+    // esta instalacion, y los archivos copiados (con el binario previo
+    // respaldado antes de sobrescribir). El snapshot y los planes ajenos no se
+    // tocan: restaurar el snapshot aqui borraria un plan preexistente.
     journal.write("Revirtiendo la instalacion fallida...");
-    if ctx.snapshot_saved {
-        if let LoadOutcome::Loaded(stored) = snapshot_store::load(&snapshot_path(&ctx.data_dir)) {
-            let snapshot = actuator_from_stored(&stored);
-            for message in snapshot.restore() {
-                journal.write(&message);
-            }
-        }
-    }
     if ctx.task_created && !options.skip_tasks {
         schtasks_delete(TASK_AGENT);
         schtasks_delete(TASK_ENSURE);
@@ -631,14 +718,32 @@ fn rollback_install(ctx: &InstallCtx, journal: &Journal, options: &InstallOption
     if ctx.uninst_key_set {
         let _ = run_capture("reg.exe", &["delete", UNINSTALL_KEY, "/f"]);
     }
+    if ctx.activated_plan {
+        if let Some(original) = ctx.original_scheme.as_ref() {
+            let _ = activate_plan(original);
+        }
+    }
+    if let Some(created) = ctx.created_scheme.as_ref() {
+        let _ = run_capture("powercfg.exe", &["/delete", &format_scheme(created)]);
+    }
+    if let Some(backup) = &ctx.vbs_backup {
+        let _ = fs::copy(backup, ctx.prefix.join("Aura.hidden.vbs"));
+        let _ = fs::remove_file(backup);
+    } else if ctx.files_copied && !ctx.vbs_existed {
+        let _ = fs::remove_file(ctx.prefix.join("Aura.hidden.vbs"));
+    }
     if ctx.files_copied {
-        if ctx.prefix_existed {
-            let _ = fs::remove_file(ctx.prefix.join("Aura.exe"));
-            let _ = fs::remove_file(ctx.prefix.join("Aura.hidden.vbs"));
+        if ctx.daemon_backup.is_none() && !ctx.prefix_existed {
+            let _ = fs::remove_dir_all(&ctx.prefix);
+        } else {
+            if let Some(backup) = &ctx.daemon_backup {
+                let _ = fs::copy(backup, ctx.prefix.join("Aura.exe"));
+                let _ = fs::remove_file(backup);
+            } else {
+                let _ = fs::remove_file(ctx.prefix.join("Aura.exe"));
+            }
             let _ = fs::remove_file(ctx.prefix.join("panel").join("Aura.Panel.exe"));
             let _ = fs::remove_file(ctx.prefix.join("panel").join("aura.ico"));
-        } else {
-            let _ = fs::remove_dir_all(&ctx.prefix);
         }
     }
     journal.write("Reversion completada.");
@@ -705,13 +810,17 @@ pub fn run_install(options: &InstallOptions, raw_args: &[String]) -> i32 {
     let journal = journal_new(&options.data_dir);
     let mut ctx = InstallCtx {
         prefix: options.prefix.clone(),
-        data_dir: options.data_dir.clone(),
-        snapshot_saved: false,
         files_copied: false,
         prefix_existed: options.prefix.exists(),
         task_created: false,
         run_set: false,
         uninst_key_set: false,
+        created_scheme: None,
+        activated_plan: false,
+        original_scheme: None,
+        daemon_backup: None,
+        vbs_backup: None,
+        vbs_existed: false,
     };
 
     let steps = install_steps(
@@ -744,13 +853,15 @@ fn install_steps(
     payload_root: &Path,
     target_exe: &Path,
 ) -> Result<(), String> {
-    let (_stored, aura_plan) = prepare_snapshot(options, journal)?;
-    ctx.snapshot_saved = true;
+    let (stored, aura_plan, created_scheme) = prepare_snapshot(options, journal)?;
+    ctx.created_scheme = created_scheme;
+    ctx.original_scheme = parse_scheme(&stored.original_scheme);
 
     if !options.skip_plan {
         let plan = aura_plan.ok_or("falta el GUID del plan Aura")?;
-        apply_static_values(&plan)?;
+        apply_static_values(&plan, journal)?;
         activate_plan(&plan)?;
+        ctx.activated_plan = true;
     }
 
     fs::create_dir_all(ctx.prefix.join("panel"))
@@ -759,6 +870,13 @@ fn install_steps(
     if !same_path(source_exe, target_exe) {
         if !options.skip_tasks {
             schtasks_end(TASK_AGENT);
+        }
+        terminate_processes_for_path(target_exe);
+        if target_exe.is_file() {
+            let backup = ctx.prefix.join("Aura.exe.bak-r7");
+            fs::copy(target_exe, &backup)
+                .map_err(|e| format!("no se pudo respaldar el Aura.exe actual: {e}"))?;
+            ctx.daemon_backup = Some(backup);
         }
         copy_with_retry(source_exe, target_exe)?;
         ctx.files_copied = true;
@@ -772,8 +890,18 @@ fn install_steps(
     if icon_source.is_file() {
         let _ = fs::copy(&icon_source, ctx.prefix.join("panel").join("aura.ico"));
     }
-    fs::write(ctx.prefix.join("Aura.hidden.vbs"), vbs_content())
-        .map_err(|e| format!("no se pudo escribir el VBS oculto: {e}"))?;
+    {
+        let vbs_target = ctx.prefix.join("Aura.hidden.vbs");
+        ctx.vbs_existed = vbs_target.is_file();
+        if ctx.vbs_existed {
+            let backup = ctx.prefix.join("Aura.hidden.vbs.bak-r7");
+            fs::copy(&vbs_target, &backup)
+                .map_err(|e| format!("no se pudo respaldar el VBS actual: {e}"))?;
+            ctx.vbs_backup = Some(backup);
+        }
+        fs::write(&vbs_target, vbs_content())
+    }
+    .map_err(|e| format!("no se pudo escribir el VBS oculto: {e}"))?;
 
     if !options.skip_tasks {
         let sid = current_user_sid();
@@ -1155,6 +1283,16 @@ mod tests {
         assert_eq!(back.video_idle_dc, u32::MAX);
         assert_eq!(back.standby_idle_dc, 600);
         assert_eq!(back.aura_scheme, stored.aura_scheme);
+    }
+
+    #[test]
+    fn video_idle_uses_the_video_subgroup() {
+        let values = super::static_values();
+        let video = values
+            .iter()
+            .find(|(_, setting, _, _)| *setting == super::ids::VIDEO_IDLE)
+            .expect("video idle presente");
+        assert_eq!(video.0, super::ids::SUB_VIDEO);
     }
 
     #[test]

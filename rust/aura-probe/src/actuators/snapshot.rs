@@ -42,7 +42,7 @@ const BALANCED_SCHEME: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 
 /// GUIDs de suspensión y vídeo que la sonda graba, con su subgrupo de origen.
 ///
-/// Los tres primeros viven bajo el subgrupo `Sleep`; `AdaptiveBrightness` bajo `Video`,
+/// Hibernate y Standby viven bajo `Sleep`; Video y `AdaptiveBrightness`, bajo `Video`,
 /// mismo agrupamiento que `PowerSettingIds` del oráculo .NET.
 mod power_ids {
     pub const SUB_SLEEP: &str = "238c9fa8-0aad-41ed-83f4-97be242c8f20";
@@ -66,7 +66,7 @@ const SUSPEND_SETTINGS: [(&str, &str, &str); 4] = [
         power_ids::SUB_SLEEP,
         power_ids::STANDBY_IDLE,
     ),
-    ("video-idle", power_ids::SUB_SLEEP, power_ids::VIDEO_IDLE),
+    ("video-idle", power_ids::SUB_VIDEO, power_ids::VIDEO_IDLE),
     (
         "adaptive-brightness",
         power_ids::SUB_VIDEO,
