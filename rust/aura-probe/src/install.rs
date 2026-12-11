@@ -29,6 +29,7 @@ use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, Shel
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, PCWSTR, PWSTR};
 
+use crate::actuators::overlay::OverlayActuator;
 use crate::actuators::snapshot::{ActuatorSnapshot, format_scheme, parse_scheme, scheme_exists};
 use crate::corpus::parse_iso8601;
 use crate::daemon::journal::Journal;
@@ -47,6 +48,7 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Aura Panel";
 const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Aura";
 const STALE_SECONDS: i128 = 600;
+const ECO_OVERLAY_GUID: &str = "961cc777-2547-4f9d-8174-7d86181b8a7a";
 
 mod ids {
     pub const SUB_PROCESSOR: &str = "54533251-82be-4824-96c1-47b60b740d00";
@@ -701,6 +703,12 @@ fn prepare_snapshot(
     Ok((stored, aura_plan, created_scheme))
 }
 
+/// true si el overlay activo ahora mismo es el Eco (961cc777...): sintoma
+/// de que el Ahorro de bateria de Windows o el modo manual estan forzando.
+fn overlay_is_eco(active: Option<GUID>) -> bool {
+    active.is_some_and(|g| parse_scheme(ECO_OVERLAY_GUID).is_some_and(|eco| g == eco))
+}
+
 fn rollback_install(ctx: &InstallCtx, journal: &Journal, options: &InstallOptions) {
     // Solo se deshace lo que ESTA instalacion cambio: tareas y claves creadas,
     // la activacion del plan (vuelve al original capturado), el plan si lo creo
@@ -993,6 +1001,11 @@ fn install_steps(
             "Aura instalado en {} (sin plan propio: --skip-plan).",
             ctx.prefix.display()
         )),
+    }
+    if overlay_is_eco(OverlayActuator.actual_guid()) {
+        println!(
+            "Aviso: el overlay activo es Eco (961cc777...); si viene del Ahorro de bateria de Windows, desactivalo (abajo la guia). Aura manda en el overlay y lo corregira en segundos, pero el Ahorro puede re-forzarlo al bajar del umbral."
+        );
     }
     println!(
         "Recomendacion: en Configuracion de Windows deja el modo de energia en Equilibrado (bateria) y el Ahorro de bateria en Nunca; Aura ya gobierna el ahorro y la fluidez."
@@ -1297,6 +1310,14 @@ mod tests {
             .find(|(_, setting, _, _)| *setting == super::ids::VIDEO_IDLE)
             .expect("video idle presente");
         assert_eq!(video.0, super::ids::SUB_VIDEO);
+    }
+
+    #[test]
+    fn overlay_eco_detection() {
+        let eco = super::parse_scheme(super::ECO_OVERLAY_GUID).expect("guid eco");
+        assert!(super::overlay_is_eco(Some(eco)));
+        assert!(!super::overlay_is_eco(None));
+        assert!(!super::overlay_is_eco(Some(windows::core::GUID::default())));
     }
 
     #[test]
