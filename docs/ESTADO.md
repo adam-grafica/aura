@@ -193,7 +193,8 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 - egui/eframe y Slint se descartan por coste de dependencias: la opción nativa ya cumple con
   margen y usa el crate `windows` que el proyecto ya tiene.
 - **Cliente del pipe v1 implementado (2026-12-10):** `aura_probe::daemon::client::PipeClient` (conexion persistente con plazo, `status`/`set_mode`) y parser publico de `Status`/`Reply` en `protocol.rs` (JSON completo reutilizando las primitivas del parser de peticiones; sin serde). Probado contra el servidor pipe real: ida y vuelta de estado, cambio de modo, error del servidor y timeout sin daemon (2 tests). Suite 105+5 y clippy limpios.
-- Falta la UI del panel completo: tres pantallas, bandeja con menu de modo, teclado,
+- **Panel completo implementado (2026-12-10):** crate `rust/aura-panel` (Win32): tres pantallas con datos reales del pipe, bandeja con menu de modo y doble clic, arranque oculto, cierre a bandeja, teclado 1/2/3/Tab/Esc, DPI por monitor con GDI cacheado y repintado solo ante cambios. Medido desde fuera: arranque en caliente 91-145 ms, working set 9,1-9,9 MB, privado 1,5 MB (puerta: <=300 ms / <=40 MB). Detalle y limites en `docs/reports/2026-12-10-r6-panel.md`.
+- Pendiente de revision visual del usuario (clics reales, escalas 125/150/200 %) e icono incrustado (R7); accesibilidad UIA sigue como riesgo aceptado. Queda por cerrar en este apartado:
   medición final. El prototipo no cierra R6.
 - Tauri descartado por WebView2; WPF es lo que se retira.
 
