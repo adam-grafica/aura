@@ -11,7 +11,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aura_probe::corpus::Mode;
 use aura_probe::daemon::client::PipeClient;
@@ -97,6 +97,10 @@ pub struct PanelModel {
     pub own_pid: u32,
     /// Historial de CPU total (una muestra por sondeo, maximo 60 s).
     pub cpu_history: VecDeque<f64>,
+    /// Muestras (epoca ms, mWh restantes) de los ultimos 15 min, para la pendiente.
+    pub battery_history: VecDeque<(i64, u32)>,
+    /// Media exponencial de la tasa de descarga (mW), respaldo de la pendiente.
+    pub discharge_ema_mw: Option<f64>,
 }
 
 impl Default for PanelModel {
@@ -109,6 +113,8 @@ impl Default for PanelModel {
             pending_mode: None,
             own_pid: 0,
             cpu_history: VecDeque::new(),
+            battery_history: VecDeque::new(),
+            discharge_ema_mw: None,
         }
     }
 }
@@ -212,9 +218,21 @@ fn set_connection(shared: &Shared, connected: bool, error: Option<String>) {
     }
 }
 
+fn epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 fn set_status(shared: &Shared, status: Status) {
     if let Ok(mut model) = shared.lock() {
         push_cpu_history(&mut model, status.cpu_total_percent);
+        if let Some(remaining) = status.remaining_mwh {
+            push_battery_sample(&mut model, remaining, epoch_ms());
+        }
+        if let Some(rate) = status.discharge_rate_mw.filter(|r| *r > 0) {
+            push_discharge_ema(&mut model, rate);
+        }
         model.status = Some(status);
         model.connected = true;
         model.last_error = None;
@@ -296,6 +314,94 @@ pub struct HeaderTexts {
     pub health: String,
 }
 
+/// Anade una muestra de bateria a la ventana de 15 min de la pendiente.
+pub fn push_battery_sample(model: &mut PanelModel, remaining_mwh: u32, now_ms: i64) {
+    model.battery_history.push_back((now_ms, remaining_mwh));
+    while let Some((t, _)) = model.battery_history.front() {
+        if now_ms - *t > 900_000 {
+            model.battery_history.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
+/// Suaviza la tasa de descarga instantanea (EMA, horizonte ~50 muestras).
+pub fn push_discharge_ema(model: &mut PanelModel, rate_mw: u32) {
+    if rate_mw == 0 {
+        return;
+    }
+    let rate = f64::from(rate_mw);
+    model.discharge_ema_mw = Some(match model.discharge_ema_mw {
+        Some(ema) => ema * 0.98 + rate * 0.02,
+        None => rate,
+    });
+}
+
+/// Horas restantes por pendiente real de descarga: regresion lineal de los
+/// mWh restantes frente al tiempo en la ventana reciente. Integra el uso
+/// mixto (picos y reposo) en lugar de fiarse de la tasa instantanea, que en
+/// esta maquina oscila entre 8 y 15 W entre lecturas seguidas. Devuelve None
+/// sin ventana suficiente (>= 5 min y >= 10 muestras) o sin drenaje claro.
+#[must_use]
+pub fn slope_hours(samples: &[(i64, u32)], remaining_mwh: u32) -> Option<f64> {
+    if samples.len() < 10 {
+        return None;
+    }
+    let (t0, _) = *samples.first()?;
+    let (t1, _) = *samples.last()?;
+    if t1 - t0 < 300_000 {
+        return None;
+    }
+    let n = samples.len() as f64;
+    let mean_x: f64 = samples
+        .iter()
+        .map(|(t, _)| (*t - t0) as f64 / 1000.0)
+        .sum::<f64>()
+        / n;
+    let mean_y: f64 = samples.iter().map(|(_, y)| f64::from(*y)).sum::<f64>() / n;
+    let (mut cov, mut var) = (0.0f64, 0.0f64);
+    for (t, y) in samples {
+        let x = (*t - t0) as f64 / 1000.0;
+        cov += (x - mean_x) * (f64::from(*y) - mean_y);
+        var += (x - mean_x) * (x - mean_x);
+    }
+    if var <= 0.0 {
+        return None;
+    }
+    let slope_mwh_per_s = cov / var;
+    if slope_mwh_per_s >= -0.001 {
+        return None;
+    }
+    let hours = f64::from(remaining_mwh) / -slope_mwh_per_s / 3600.0;
+    if hours.is_finite() && hours > 0.0 {
+        Some(hours)
+    } else {
+        None
+    }
+}
+
+/// Autonomia estimada en horas: pendiente de 15 min si hay ventana, si no la
+/// media exponencial de descarga, y como ultimo recurso la instantanea del
+/// protocolo. En corriente alterna no hay autonomia que estimar.
+#[must_use]
+pub fn estimate_hours(model: &PanelModel, status: &Status) -> Option<f64> {
+    if matches!(status.source, Source::Ac) {
+        return None;
+    }
+    let remaining_mwh = status.remaining_mwh?;
+    let samples: Vec<(i64, u32)> = model.battery_history.iter().copied().collect();
+    if let Some(hours) = slope_hours(&samples, remaining_mwh) {
+        return Some(hours);
+    }
+    if let Some(ema_mw) = model.discharge_ema_mw {
+        if ema_mw >= 100.0 {
+            return Some((f64::from(remaining_mwh) / 1000.0) / (ema_mw / 1000.0));
+        }
+    }
+    projected_hours(status)
+}
+
 /// Textos de cabecera segun el modelo (sin conexion: variante offline del WPF).
 #[must_use]
 pub fn header_texts(model: &PanelModel) -> HeaderTexts {
@@ -315,7 +421,7 @@ pub fn header_texts(model: &PanelModel) -> HeaderTexts {
     } else {
         "— W".to_string()
     };
-    let autonomy = match projected_hours(status) {
+    let autonomy = match estimate_hours(model, status) {
         Some(hours) if !charging => format!("autonomía {}", format_hours(hours)),
         _ if charging => "sin consumo de batería".to_string(),
         _ => "autonomía —".to_string(),
@@ -496,7 +602,7 @@ pub fn screen_lines(model: &PanelModel) -> Vec<(String, String)> {
             ),
             (
                 "Autonomía".into(),
-                match projected_hours(status) {
+                match estimate_hours(model, status) {
                     Some(hours) if !charging => format_hours(hours),
                     _ if charging => "sin consumo".to_string(),
                     _ => "—".to_string(),
@@ -574,11 +680,17 @@ pub fn state_file_json(model: &PanelModel) -> String {
             s.daemon_uptime_seconds,
         ),
     };
+    let estimated = model
+        .status
+        .as_ref()
+        .and_then(|s| estimate_hours(model, s))
+        .map_or_else(|| "null".to_string(), |h| format!("{h:.2}"));
     format!(
-        "{{\"connected\":{},\"screen\":{},\"error\":{},\"status\":{}}}",
+        "{{\"connected\":{},\"screen\":{},\"error\":{},\"estimatedHours\":{},\"status\":{}}}",
         model.connected,
         quoted(model.screen.label()),
         opt_text(&model.last_error),
+        estimated,
         status
     )
 }
@@ -586,9 +698,10 @@ pub fn state_file_json(model: &PanelModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCENT, BAD, PanelModel, Screen, WARN, fluidity_label, format_duration, format_hours,
-        header_texts, projected_hours, push_cpu_history, ring_color, screen_lines, state_file_json,
-        uptime_line, watts,
+        ACCENT, BAD, PanelModel, Screen, WARN, estimate_hours, fluidity_label, format_duration,
+        format_hours, header_texts, projected_hours, push_battery_sample, push_cpu_history,
+        push_discharge_ema, ring_color, screen_lines, slope_hours, state_file_json, uptime_line,
+        watts,
     };
     use aura_probe::corpus::Mode;
     use aura_probe::daemon::protocol::Status;
@@ -629,6 +742,8 @@ mod tests {
             pending_mode: None,
             own_pid: 0,
             cpu_history: std::collections::VecDeque::new(),
+            battery_history: std::collections::VecDeque::new(),
+            discharge_ema_mw: None,
         }
     }
 
@@ -758,6 +873,48 @@ mod tests {
         assert_eq!(Screen::Fluidez.next(), Screen::Estado);
         assert_eq!(Screen::Estado.prev(), Screen::Fluidez);
         assert_eq!(Screen::all().len(), 3);
+    }
+
+    #[test]
+    fn slope_hours_uses_real_drain_trend() {
+        // 60000 -> 50000 mWh en 10 min: 1000 mWh/min exactos.
+        let samples: Vec<(i64, u32)> = (0..=10)
+            .map(|i| (i * 60_000, (60_000 - i * 1000) as u32))
+            .collect();
+        let hours = slope_hours(&samples, 50_000).expect("pendiente valida");
+        assert!((hours - 50.0 / 60.0).abs() < 0.01, "{hours}");
+        assert_eq!(slope_hours(&samples[..3], 50_000), None);
+    }
+
+    #[test]
+    fn estimate_prefers_slope_over_current_spike() {
+        let mut model = model_with(Screen::Bateria);
+        for i in 0..=10 {
+            push_battery_sample(&mut model, (60_000 - i * 1000) as u32, i * 60_000);
+        }
+        let status = model.status.clone().expect("status");
+        let est = estimate_hours(&model, &status).expect("estimacion");
+        // Pendiente: 21000 mWh a 1000 mWh/min = 21 min; el instante darian 2,1 h.
+        assert!((est - 0.35).abs() < 0.02, "{est}");
+    }
+
+    #[test]
+    fn estimate_falls_back_to_smoothed_rate() {
+        let mut model = model_with(Screen::Bateria);
+        push_discharge_ema(&mut model, 10_000);
+        model.status.as_mut().expect("s").discharge_rate_mw = Some(30_000);
+        let status = model.status.clone().expect("status");
+        let est = estimate_hours(&model, &status).expect("estimacion");
+        assert!((est - 2.1).abs() < 0.01, "{est}");
+    }
+
+    #[test]
+    fn battery_history_prunes_old_samples() {
+        let mut model = PanelModel::default();
+        push_battery_sample(&mut model, 50_000, 0);
+        push_battery_sample(&mut model, 49_000, 16 * 60_000);
+        assert_eq!(model.battery_history.len(), 1);
+        assert_eq!(model.battery_history.front().map(|s| s.1), Some(49_000));
     }
 
     #[test]
