@@ -200,9 +200,8 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 
 ### 6.4 R7 — instalador Rust y paquete final
 
-- `aura install`/`uninstall` nativo, tarea al logon por COM, ZIP ≤ 15 MB.
-- Instalar, reiniciar y desinstalar en una **VM limpia** sin dejar rastro.
-- Firma de código (coste estimado 300–400 €/año) y CI.
+- **Instalador nativo implementado (2026-12-10):** subcomandos `install`/`uninstall`/`ensure` en el propio daemon Rust: snapshot reutilizable, plan Aura Dynamic (duplicado de Equilibrado + los valores estaticos del oraculo, GUIDs auditados 16/16), tareas Agent+Ensure por XML+schtasks, VBS oculto, clave Run del panel, entrada de desinstalacion, rollback ante fallos y auto-elevacion UAC. Paquete con `scripts\build-package.ps1`: ZIP de **538957 bytes (0,51 MB)**, SHA-256 `c04fdcbb…` (el producto .NET instalado ocupa ~230 MB). Smoke completo (dry-run, instalacion temporal, ensure en ambos casos, desinstalacion con purga) en verde y produccion intacta; detalle en `docs/reports/2026-12-10-r7-instalador.md`.
+- Pendiente: instalacion elevada completa en ventana coordinada (como R4), prueba en **VM limpia** (instalar, reiniciar y desinstalar sin rastro), icono incrustado en los .exe (sin rc.exe/Windows SDK en este entorno; el panel ya carga aura.ico junto al exe) y firma de codigo (300-400 EUR/ano, sin signtool aqui) + CI.
 
 ### 6.5 R8 — retirar .NET
 
@@ -401,4 +400,5 @@ del arranque oculto y commitear el trabajo de branding/icono/arranque + este inf
 - **2026-12-10:** R5 implementada y lanzada (72 h, PID 2208): supervisor `aura-probe shadow` con verificacion del oraculo instalado sobre entradas identicas y parada automatica ante divergencias.
 - **2026-12-10:** R6 paso 1 listo: cliente publico del pipe v1 en aura-probe (PipeClient + parser de Status/Reply), probado contra el servidor real; falta la UI.
 - **2026-12-10:** R6 panel completo: crate aura-panel (bandeja, 3 pantallas, teclado, DPI) conectado al pipe v1 y medido (arranque ~100 ms, WS ~9,5 MB); informe r6-panel. Pendiente revision visual e icono incrustado.
+- **2026-12-10:** R7 instalador Rust implementado (install/uninstall/ensure en el daemon) y paquete ZIP de 0,51 MB verificado con smoke completo; informe r7-instalador. Pendiente: instalacion elevada en ventana, VM limpia, icono incrustado y firma.
 - Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.

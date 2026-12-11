@@ -789,7 +789,7 @@ fn duration_ms(span: &str, key: &str) -> Option<i128> {
 }
 
 /// ISO-8601 con desplazamiento a nanosegundos de época (algoritmo civil de Hinnant).
-fn parse_iso8601(text: &str) -> Option<i128> {
+pub(crate) fn parse_iso8601(text: &str) -> Option<i128> {
     let text = text.trim();
     let (main, offset_ns) = split_offset(text)?;
     let main = main.trim();

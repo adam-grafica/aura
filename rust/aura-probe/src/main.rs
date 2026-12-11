@@ -34,6 +34,9 @@ fn main() {
         "replay" => replay(&args),
         "remote" => remote(&args),
         "daemon" => daemon(&args),
+        "install" => install(&args),
+        "uninstall" => uninstall(&args),
+        "ensure" => ensure(&args),
         "shadow" => shadow(&args),
         "version" | "--version" | "-V" => version(),
         other => {
@@ -45,7 +48,7 @@ fn main() {
                  stream [--hz N] [--seconds N] [--wait-ms N] | replay --corpus <ruta> [--json] \
                  | remote [--seconds N] [--no-display] [--persist] [--off] [--data-dir PATH] \
                  | daemon [--dry-run|--apply] [--pipe NAME] [--mutex NAME] [--data-dir PATH] \
-                   [--seconds N] [--stats] | shadow [--seconds N] [--oracle PATH] [--out-dir PATH] [--verify-every N] | version]"
+                   [--seconds N] [--stats] | install [--prefix PATH] [--data-dir PATH] [--from PATH] [--dry-run] [--skip-tasks] [--skip-run] [--skip-plan] [--skip-start] | uninstall [--prefix PATH] [--data-dir PATH] [--dry-run] [--purge-data] [--skip-restore] | ensure [--data-dir PATH] [--dry-run] | shadow [--seconds N] [--oracle PATH] [--out-dir PATH] [--verify-every N] | version]"
             );
             2
         }
@@ -346,6 +349,48 @@ fn shadow(args: &[String]) -> i32 {
         out_dir,
         verify_every,
     })
+}
+
+fn install(args: &[String]) -> i32 {
+    let options = aura_probe::install::InstallOptions {
+        prefix: value_of(args, "--prefix")
+            .map_or_else(aura_probe::install::default_prefix, PathBuf::from),
+        data_dir: value_of(args, "--data-dir")
+            .map_or_else(aura_probe::install::product_data_dir, PathBuf::from),
+        payload_root: value_of(args, "--from").map(PathBuf::from),
+        dry_run: has_flag(args, "--dry-run"),
+        skip_tasks: has_flag(args, "--skip-tasks"),
+        skip_run: has_flag(args, "--skip-run"),
+        skip_plan: has_flag(args, "--skip-plan"),
+        skip_start: has_flag(args, "--skip-start"),
+        elevated: has_flag(args, "--elevated"),
+    };
+    aura_probe::install::run_install(&options, args)
+}
+
+fn uninstall(args: &[String]) -> i32 {
+    let options = aura_probe::install::UninstallOptions {
+        prefix: value_of(args, "--prefix")
+            .map_or_else(aura_probe::install::default_prefix, PathBuf::from),
+        data_dir: value_of(args, "--data-dir")
+            .map_or_else(aura_probe::install::product_data_dir, PathBuf::from),
+        dry_run: has_flag(args, "--dry-run"),
+        skip_tasks: has_flag(args, "--skip-tasks"),
+        skip_run: has_flag(args, "--skip-run"),
+        skip_restore: has_flag(args, "--skip-restore"),
+        purge_data: has_flag(args, "--purge-data"),
+        elevated: has_flag(args, "--elevated"),
+    };
+    aura_probe::install::run_uninstall(&options, args)
+}
+
+fn ensure(args: &[String]) -> i32 {
+    let options = aura_probe::install::EnsureOptions {
+        data_dir: value_of(args, "--data-dir")
+            .map_or_else(aura_probe::install::product_data_dir, PathBuf::from),
+        dry_run: has_flag(args, "--dry-run"),
+    };
+    aura_probe::install::run_ensure(&options)
 }
 
 fn daemon(args: &[String]) -> i32 {

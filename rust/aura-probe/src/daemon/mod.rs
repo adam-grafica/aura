@@ -414,7 +414,7 @@ unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> BOOL {
 }
 
 /// Consulta el token del proceso: un administrador con UAC elevado devuelve verdadero.
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     // SAFETY: el token se abre para consulta y se cierra en todas las rutas; el
     // búfer de salida es una estructura local del tamaño que la API espera.
     unsafe {

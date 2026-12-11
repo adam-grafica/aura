@@ -16,6 +16,7 @@ pub mod actuators;
 pub mod corpus;
 pub mod daemon;
 pub mod engine;
+pub mod install;
 pub mod json;
 pub mod sensors;
 pub mod shadow;
