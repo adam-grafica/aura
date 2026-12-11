@@ -192,7 +192,8 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
   bandeja y DPI por monitor; el binario pesa 166 KB. La puerta es ≤ 40 MB y ≤ 300 ms.
 - egui/eframe y Slint se descartan por coste de dependencias: la opción nativa ya cumple con
   margen y usa el crate `windows` que el proyecto ya tiene.
-- Falta el panel completo: cliente del pipe v1, tres pantallas, teclado, accesibilidad y
+- **Cliente del pipe v1 implementado (2026-12-10):** `aura_probe::daemon::client::PipeClient` (conexion persistente con plazo, `status`/`set_mode`) y parser publico de `Status`/`Reply` en `protocol.rs` (JSON completo reutilizando las primitivas del parser de peticiones; sin serde). Probado contra el servidor pipe real: ida y vuelta de estado, cambio de modo, error del servidor y timeout sin daemon (2 tests). Suite 105+5 y clippy limpios.
+- Falta la UI del panel completo: tres pantallas, bandeja con menu de modo, teclado,
   medición final. El prototipo no cierra R6.
 - Tauri descartado por WebView2; WPF es lo que se retira.
 
@@ -397,4 +398,5 @@ del arranque oculto y commitear el trabajo de branding/icono/arranque + este inf
 - **2026-12-10:** shell del harness corregido por la vía documentada (`shell` = powershell.EXE vía PATCH de config, reversible); verificado por API y `tools.shell`. Arranque oculto verificado (OK) tras el fix.
 - **2026-12-10:** hueco de R4 cerrado: el daemon Rust reactiva el plan Aura cada 60 s en modo real (paridad con el oráculo); 97+5 tests y clippy en verde.
 - **2026-12-10:** R5 implementada y lanzada (72 h, PID 2208): supervisor `aura-probe shadow` con verificacion del oraculo instalado sobre entradas identicas y parada automatica ante divergencias.
+- **2026-12-10:** R6 paso 1 listo: cliente publico del pipe v1 en aura-probe (PipeClient + parser de Status/Reply), probado contra el servidor real; falta la UI.
 - Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.

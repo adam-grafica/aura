@@ -9,6 +9,7 @@
 //! por su cuenta: lee `AuraScheme` para conocer el plan que Aura debería tener y, solo
 //! en modo real, lo reactiva si dejó de ser el activo (cada 60 s, como el oráculo).
 
+pub mod client;
 pub mod heartbeat;
 pub mod journal;
 pub mod lock;

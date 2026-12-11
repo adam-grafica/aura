@@ -25,7 +25,7 @@ pub(crate) struct Request {
 
 /// Resultado de una petición: estado o error con el texto del oráculo.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Reply {
+pub enum Reply {
     /// Petición atendida, con el estado que publica el panel.
     Status(Status),
     /// Petición rechazada; el texto se muestra en el panel.
@@ -34,47 +34,47 @@ pub(crate) enum Reply {
 
 /// Estado que el daemon publica, campo a campo como `AuraStatus` del oráculo.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Status {
+pub struct Status {
     /// Origen de energía (`Ac` o `Battery`).
-    pub(crate) source: Source,
+    pub source: Source,
     /// Carga de la batería 0–100; `-1` si no hay dato.
-    pub(crate) battery_percent: i32,
+    pub battery_percent: i32,
     /// Carga restante en mWh.
-    pub(crate) remaining_mwh: Option<u32>,
+    pub remaining_mwh: Option<u32>,
     /// Capacidad de carga completa en mWh.
-    pub(crate) full_charge_mwh: Option<u32>,
+    pub full_charge_mwh: Option<u32>,
     /// Descarga instantánea en mW.
-    pub(crate) discharge_rate_mw: Option<u32>,
+    pub discharge_rate_mw: Option<u32>,
     /// Modo del gobernador.
-    pub(crate) mode: Mode,
+    pub mode: Mode,
     /// Perfil de energía vigente.
-    pub(crate) profile: PowerProfile,
+    pub profile: PowerProfile,
     /// Nivel de fluidez.
-    pub(crate) fluidity: Fluidity,
+    pub fluidity: Fluidity,
     /// Longitud de la cola de CPU.
-    pub(crate) queue_length: Option<f64>,
+    pub queue_length: Option<f64>,
     /// Porcentaje de DPC.
-    pub(crate) dpc_percent: Option<f64>,
+    pub dpc_percent: Option<f64>,
     /// Brillo del panel 0–100; `-1` si no hay dato.
-    pub(crate) brightness_percent: i32,
+    pub brightness_percent: i32,
     /// Temperatura de la zona térmica.
-    pub(crate) temperature_c: Option<f64>,
+    pub temperature_c: Option<f64>,
     /// Limitación térmica activa.
-    pub(crate) thermal_throttling: bool,
+    pub thermal_throttling: bool,
     /// Hay una lectura de motivos de limitación.
-    pub(crate) thermal_known: bool,
+    pub thermal_known: bool,
     /// Segundos desde la última entrada del usuario, redondeados a 0,1.
-    pub(crate) idle_seconds: f64,
+    pub idle_seconds: f64,
     /// PID de la ventana en primer plano.
-    pub(crate) foreground_pid: i32,
+    pub foreground_pid: i32,
     /// Nombre del proceso en primer plano, sin ruta ni extensión.
-    pub(crate) foreground_name: Option<String>,
+    pub foreground_name: Option<String>,
     /// Segundos que lleva vivo el daemon.
-    pub(crate) daemon_uptime_seconds: i32,
+    pub daemon_uptime_seconds: i32,
     /// CPU total, redondeada a 0,1.
-    pub(crate) cpu_total_percent: f64,
+    pub cpu_total_percent: f64,
     /// CPU del primer plano, redondeada a 0,1.
-    pub(crate) foreground_cpu_percent: f64,
+    pub foreground_cpu_percent: f64,
 }
 
 /// Datos que necesita el estado; se agrupan para no arrastrar ocho argumentos.
@@ -257,6 +257,170 @@ pub(crate) fn parse_request(line: &str) -> Option<Request> {
     })
 }
 
+/// Valor JSON completo para leer las respuestas del pipe del lado cliente.
+/// Solo lo que una respuesta puede contener: objetos, arreglos, texto,
+/// numeros, booleanos y null. Los numeros conservan su texto crudo para
+/// parsear los enteros exactos de `Status` sin pasar por flotantes.
+#[derive(Clone, Debug, PartialEq)]
+enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(String),
+    Text(String),
+    Object(Vec<(String, JsonValue)>),
+    Array(Vec<JsonValue>),
+}
+
+/// Error al leer una respuesta del pipe: el servidor rechazo la peticion
+/// (Ok:false) o la linea no era una respuesta valida.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReplyParseError {
+    /// El daemon respondio Ok:false; trae su texto exacto.
+    Server(String),
+    /// La linea no era una respuesta del protocolo.
+    Malformed(String),
+}
+
+/// Parsea una respuesta de una linea del pipe, lado cliente. Acepta el mismo
+/// JSON que escribe `reply_json`.
+pub(crate) fn parse_reply(line: &str) -> Result<Reply, ReplyParseError> {
+    let mut parser = Parser {
+        bytes: line.as_bytes(),
+        position: 0,
+    };
+    parser.skip_whitespace();
+    let value = parser
+        .full_value()
+        .ok_or_else(|| ReplyParseError::Malformed("la respuesta no es JSON valido".to_string()))?;
+    parser.skip_whitespace();
+    if parser.position != parser.bytes.len() {
+        return Err(ReplyParseError::Malformed(
+            "datos extra tras la respuesta".to_string(),
+        ));
+    }
+    let JsonValue::Object(members) = value else {
+        return Err(ReplyParseError::Malformed(
+            "la respuesta no es un objeto".to_string(),
+        ));
+    };
+    let get = |key: &str| members.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    match get("Ok") {
+        Some(JsonValue::Bool(true)) => {
+            let status = get("Status").and_then(status_from_value).ok_or_else(|| {
+                ReplyParseError::Malformed("Status incompleto o invalido".to_string())
+            })?;
+            Ok(Reply::Status(status))
+        }
+        Some(JsonValue::Bool(false)) => match get("Error") {
+            Some(JsonValue::Text(text)) => Err(ReplyParseError::Server(text.clone())),
+            _ => Err(ReplyParseError::Malformed(
+                "error del servidor sin texto".to_string(),
+            )),
+        },
+        _ => Err(ReplyParseError::Malformed(
+            "la respuesta no trae Ok booleano".to_string(),
+        )),
+    }
+}
+
+/// Construye el Status desde el objeto JSON de la respuesta. Las claves
+/// extra del oraculo (`ProjectedHours`, `Watts`) se ignoran: son calculos del
+/// panel, no del estado.
+fn member_get<'a>(members: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
+    members.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn value_as_text(v: &JsonValue) -> Option<&str> {
+    match v {
+        JsonValue::Text(t) => Some(t),
+        _ => None,
+    }
+}
+
+fn value_as_i32(v: &JsonValue) -> Option<i32> {
+    match v {
+        JsonValue::Number(raw) => raw.parse().ok(),
+        _ => None,
+    }
+}
+
+fn value_as_u32(v: &JsonValue) -> Option<u32> {
+    match v {
+        JsonValue::Number(raw) => raw.parse().ok(),
+        _ => None,
+    }
+}
+
+fn value_as_f64(v: &JsonValue) -> Option<f64> {
+    match v {
+        JsonValue::Number(raw) => raw.parse().ok(),
+        _ => None,
+    }
+}
+
+fn value_as_bool(v: &JsonValue) -> Option<bool> {
+    match v {
+        JsonValue::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+fn opt_u32_field(members: &[(String, JsonValue)], key: &str) -> Result<Option<u32>, ()> {
+    match member_get(members, key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(v) => value_as_u32(v).map(Some).ok_or(()),
+    }
+}
+
+fn opt_f64_field(members: &[(String, JsonValue)], key: &str) -> Result<Option<f64>, ()> {
+    match member_get(members, key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(v) => value_as_f64(v).map(Some).ok_or(()),
+    }
+}
+
+fn opt_text_field(members: &[(String, JsonValue)], key: &str) -> Result<Option<String>, ()> {
+    match member_get(members, key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(v) => value_as_text(v).map(|t| Some(t.to_string())).ok_or(()),
+    }
+}
+
+/// Construye el Status desde el objeto JSON de la respuesta. Las claves
+/// extra del oraculo (`ProjectedHours`, `Watts`) se ignoran: son calculos del
+/// panel, no del estado.
+fn status_from_value(value: &JsonValue) -> Option<Status> {
+    let JsonValue::Object(members) = value else {
+        return None;
+    };
+    Some(Status {
+        source: match value_as_text(member_get(members, "Source")?)? {
+            "Ac" => Source::Ac,
+            "Battery" => Source::Battery,
+            _ => return None,
+        },
+        battery_percent: value_as_i32(member_get(members, "BatteryPercent")?)?,
+        remaining_mwh: opt_u32_field(members, "RemainingMwh").ok()?,
+        full_charge_mwh: opt_u32_field(members, "FullChargeMwh").ok()?,
+        discharge_rate_mw: opt_u32_field(members, "DischargeRateMw").ok()?,
+        mode: Mode::parse(value_as_text(member_get(members, "Mode")?)?)?,
+        profile: PowerProfile::parse(value_as_text(member_get(members, "Profile")?)?)?,
+        fluidity: Fluidity::parse(value_as_text(member_get(members, "Fluidity")?)?)?,
+        queue_length: opt_f64_field(members, "QueueLength").ok()?,
+        dpc_percent: opt_f64_field(members, "DpcPercent").ok()?,
+        brightness_percent: value_as_i32(member_get(members, "BrightnessPercent")?)?,
+        temperature_c: opt_f64_field(members, "TemperatureC").ok()?,
+        thermal_throttling: value_as_bool(member_get(members, "ThermalThrottling")?)?,
+        thermal_known: value_as_bool(member_get(members, "ThermalKnown")?)?,
+        idle_seconds: value_as_f64(member_get(members, "IdleSeconds")?)?,
+        foreground_pid: value_as_i32(member_get(members, "ForegroundPid")?)?,
+        foreground_name: opt_text_field(members, "ForegroundName").ok()?,
+        daemon_uptime_seconds: value_as_i32(member_get(members, "DaemonUptimeSeconds")?)?,
+        cpu_total_percent: value_as_f64(member_get(members, "CpuTotalPercent")?)?,
+        foreground_cpu_percent: value_as_f64(member_get(members, "ForegroundCpuPercent")?)?,
+    })
+}
+
 /// Valor aceptado en un objeto de petición: texto o `null`.
 enum Value {
     Text(String),
@@ -297,6 +461,99 @@ impl Parser<'_> {
             }
             _ => None,
         }
+    }
+
+    fn full_value(&mut self) -> Option<JsonValue> {
+        match self.peek()? {
+            b'"' => Some(JsonValue::Text(self.string()?)),
+            b'n' => {
+                self.keyword(b"null")?;
+                Some(JsonValue::Null)
+            }
+            b't' => {
+                self.keyword(b"true")?;
+                Some(JsonValue::Bool(true))
+            }
+            b'f' => {
+                self.keyword(b"false")?;
+                Some(JsonValue::Bool(false))
+            }
+            b'{' => self.object_value(),
+            b'[' => self.array_value(),
+            b'-' | b'0'..=b'9' => self.number_value(),
+            _ => None,
+        }
+    }
+
+    fn object_value(&mut self) -> Option<JsonValue> {
+        self.expect(b'{')?;
+        let mut members = Vec::new();
+        self.skip_whitespace();
+        if self.peek() == Some(b'}') {
+            self.position += 1;
+            return Some(JsonValue::Object(members));
+        }
+        loop {
+            self.skip_whitespace();
+            let key = self.string()?;
+            self.skip_whitespace();
+            self.expect(b':')?;
+            self.skip_whitespace();
+            let value = self.full_value()?;
+            members.push((key, value));
+            self.skip_whitespace();
+            match self.peek()? {
+                b',' => {
+                    self.position += 1;
+                }
+                b'}' => {
+                    self.position += 1;
+                    return Some(JsonValue::Object(members));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn array_value(&mut self) -> Option<JsonValue> {
+        self.expect(b'[')?;
+        let mut items = Vec::new();
+        self.skip_whitespace();
+        if self.peek() == Some(b']') {
+            self.position += 1;
+            return Some(JsonValue::Array(items));
+        }
+        loop {
+            self.skip_whitespace();
+            items.push(self.full_value()?);
+            self.skip_whitespace();
+            match self.peek()? {
+                b',' => {
+                    self.position += 1;
+                }
+                b']' => {
+                    self.position += 1;
+                    return Some(JsonValue::Array(items));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn number_value(&mut self) -> Option<JsonValue> {
+        let start = self.position;
+        while matches!(
+            self.peek(),
+            Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+        ) {
+            self.position += 1;
+        }
+        if self.position == start {
+            return None;
+        }
+        let raw = std::str::from_utf8(self.bytes.get(start..self.position)?).ok()?;
+        raw.parse::<f64>().ok()?;
+        Some(JsonValue::Number(raw.to_string()))
     }
 
     fn keyword(&mut self, word: &[u8]) -> Option<()> {
