@@ -19,6 +19,11 @@ use aura_probe::daemon::protocol::Status;
 use aura_probe::engine::{Fluidity, PowerProfile};
 use aura_probe::json;
 use aura_probe::snapshot::Source;
+use windows::Win32::Networking::WinHttp::{
+    WINHTTP_ACCESS_TYPE, WINHTTP_OPEN_REQUEST_FLAGS, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts,
+};
 
 /// Color RGB del anillo y la fluidez, como los recursos del panel WPF.
 pub type Rgb = (u8, u8, u8);
@@ -101,6 +106,8 @@ pub struct PanelModel {
     pub battery_history: VecDeque<(i64, u32)>,
     /// Media exponencial de la tasa de descarga (mW), respaldo de la pendiente.
     pub discharge_ema_mw: Option<f64>,
+    /// Actualizacion disponible detectada (aviso en el pie del panel).
+    pub update: Option<UpdateInfo>,
 }
 
 impl Default for PanelModel {
@@ -115,6 +122,7 @@ impl Default for PanelModel {
             cpu_history: VecDeque::new(),
             battery_history: VecDeque::new(),
             discharge_ema_mw: None,
+            update: None,
         }
     }
 }
@@ -652,6 +660,232 @@ pub fn screen_lines(model: &PanelModel) -> Vec<(String, String)> {
     }
 }
 
+/// Aviso de actualizacion disponible (manifiesto latest.json).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    /// Version disponible, p. ej. "0.0.2".
+    pub version: String,
+    /// URL de descarga de la nueva version.
+    pub url: String,
+}
+
+/// Compara versiones punteadas numericamente ("0.0.2" > "0.0.1").
+#[must_use]
+pub fn is_newer(current: &str, latest: &str) -> bool {
+    fn parts(v: &str) -> Vec<u64> {
+        v.split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    }
+    let (a, b) = (parts(current), parts(latest));
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if y != x {
+            return y > x;
+        }
+    }
+    false
+}
+
+fn manifest_string(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = text.find(&needle)? + needle.len();
+    let rest = text[start..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => out.push(chars.next()?),
+            _ => out.push(c),
+        }
+    }
+    None
+}
+
+/// Manifiesto latest.json -> aviso si hay version mas nueva que la actual.
+#[must_use]
+pub fn parse_manifest(text: &str, current: &str) -> Option<UpdateInfo> {
+    let version = manifest_string(text, "version")?;
+    let url = manifest_string(text, "url")?;
+    if is_newer(current, &version) {
+        Some(UpdateInfo { version, url })
+    } else {
+        None
+    }
+}
+
+fn split_url(url: &str) -> Option<(bool, String, u16, String)> {
+    let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return None;
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], rest[i..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
+            (h.to_string(), p.parse::<u16>().ok()?)
+        }
+        _ => (authority.to_string(), if secure { 443 } else { 80 }),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((secure, host, port, path))
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// GET sencillo por WinHTTP con timeouts cortos (maximo 64 KiB de manifiesto).
+fn http_get(url: &str) -> Option<String> {
+    let (secure, host, port, path) = split_url(url)?;
+    let agent_w = wide("Aura Panel");
+    let host_w = wide(&host);
+    let path_w = wide(&path);
+    let verb_w = wide("GET");
+    // SAFETY: handles cerrados en todas las rutas; los punteros a texto
+    // viven mientras dura la peticion (buffers locales de esta funcion).
+    unsafe {
+        let session = WinHttpOpen(
+            windows::core::PCWSTR(agent_w.as_ptr()),
+            WINHTTP_ACCESS_TYPE(0),
+            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return None;
+        }
+        let _ = WinHttpSetTimeouts(session, 3000, 3000, 5000, 5000);
+        let connect = WinHttpConnect(session, windows::core::PCWSTR(host_w.as_ptr()), port, 0);
+        if connect.is_null() {
+            let _ = WinHttpCloseHandle(session);
+            return None;
+        }
+        let flags = if secure {
+            WINHTTP_OPEN_REQUEST_FLAGS(0x0080_0000)
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpOpenRequest(
+            connect,
+            windows::core::PCWSTR(verb_w.as_ptr()),
+            windows::core::PCWSTR(path_w.as_ptr()),
+            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if request.is_null() {
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return None;
+        }
+        let mut result: Option<String> = None;
+        if WinHttpSendRequest(request, None, None, 0, 0, 0).is_ok()
+            && WinHttpReceiveResponse(request, std::ptr::null_mut()).is_ok()
+        {
+            let mut bytes: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let mut read = 0u32;
+                match WinHttpReadData(
+                    request,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    &mut read,
+                ) {
+                    Ok(()) if read > 0 => {
+                        bytes.extend_from_slice(&buf[..read as usize]);
+                        if bytes.len() > 65536 {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if !bytes.is_empty() {
+                result = Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+        let _ = WinHttpCloseHandle(request);
+        let _ = WinHttpCloseHandle(connect);
+        let _ = WinHttpCloseHandle(session);
+        result
+    }
+}
+
+/// URL del manifiesto de actualizaciones: variable de entorno en tiempo de
+/// ejecucion o empaquetada en compilacion (AURA_UPDATE_URL). Sin URL, el
+/// chequeo queda inerte y no se hace ninguna llamada de red.
+#[must_use]
+pub fn update_url() -> Option<String> {
+    std::env::var("AURA_UPDATE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| option_env!("AURA_UPDATE_URL").map(str::to_string))
+}
+
+/// Hilo de chequeo de actualizaciones: al arrancar (con 3 s de margen) y
+/// luego cada 24 h. Publica en el modelo y despierta a la ventana si hay
+/// una version mas nueva que la actual.
+pub fn run_update_thread(
+    shared: Shared,
+    notify: impl Fn() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        loop {
+            if let Some(url) = update_url() {
+                if let Some(text) = http_get(&url) {
+                    if let Some(info) = parse_manifest(&text, aura_probe::install::PRODUCT_VERSION)
+                    {
+                        let changed = {
+                            let mut model = shared.lock().expect("modelo del panel");
+                            let changed = model.update.as_ref() != Some(&info);
+                            if changed {
+                                model.update = Some(info);
+                            }
+                            changed
+                        };
+                        if changed {
+                            notify();
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(24 * 60 * 60));
+        }
+    })
+}
+
+/// Texto del pie: el aviso manda sobre el estado de conexion.
+#[must_use]
+pub fn footer_status_text(model: &PanelModel) -> String {
+    if let Some(info) = &model.update {
+        return format!(
+            "Actualizacion {} disponible - clic para descargar",
+            info.version
+        );
+    }
+    if model.connected {
+        "Daemon conectado".to_string()
+    } else {
+        "Sin conexión con el daemon".to_string()
+    }
+}
+
 /// Volcado JSON del modelo para diagnostico y pruebas (--state-file). No es
 /// parte del protocolo: es la foto local de lo que el panel esta mostrando.
 #[must_use]
@@ -686,11 +920,12 @@ pub fn state_file_json(model: &PanelModel) -> String {
         .and_then(|s| estimate_hours(model, s))
         .map_or_else(|| "null".to_string(), |h| format!("{h:.2}"));
     format!(
-        "{{\"connected\":{},\"screen\":{},\"error\":{},\"estimatedHours\":{},\"status\":{}}}",
+        "{{\"connected\":{},\"screen\":{},\"error\":{},\"estimatedHours\":{},\"updateAvailable\":{},\"status\":{}}}",
         model.connected,
         quoted(model.screen.label()),
         opt_text(&model.last_error),
         estimated,
+        model.update.is_some(),
         status
     )
 }
@@ -698,10 +933,10 @@ pub fn state_file_json(model: &PanelModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCENT, BAD, PanelModel, Screen, WARN, estimate_hours, fluidity_label, format_duration,
-        format_hours, header_texts, projected_hours, push_battery_sample, push_cpu_history,
-        push_discharge_ema, ring_color, screen_lines, slope_hours, state_file_json, uptime_line,
-        watts,
+        ACCENT, BAD, PanelModel, Screen, WARN, estimate_hours, fluidity_label, footer_status_text,
+        format_duration, format_hours, header_texts, is_newer, parse_manifest, projected_hours,
+        push_battery_sample, push_cpu_history, push_discharge_ema, ring_color, screen_lines,
+        slope_hours, state_file_json, uptime_line, watts,
     };
     use aura_probe::corpus::Mode;
     use aura_probe::daemon::protocol::Status;
@@ -744,6 +979,7 @@ mod tests {
             cpu_history: std::collections::VecDeque::new(),
             battery_history: std::collections::VecDeque::new(),
             discharge_ema_mw: None,
+            update: None,
         }
     }
 
@@ -915,6 +1151,32 @@ mod tests {
         push_battery_sample(&mut model, 49_000, 16 * 60_000);
         assert_eq!(model.battery_history.len(), 1);
         assert_eq!(model.battery_history.front().map(|s| s.1), Some(49_000));
+    }
+
+    #[test]
+    fn update_detection_rules() {
+        assert!(is_newer("0.0.1", "0.0.2"));
+        assert!(is_newer("0.0.9", "0.1.0"));
+        assert!(!is_newer("0.0.1", "0.0.1"));
+        assert!(!is_newer("1.0", "1.0.0"));
+        let manifest = r#"{"version":"9.9.9","url":"http://127.0.0.1/x.zip"}"#;
+        let info = parse_manifest(manifest, "0.0.1").expect("aviso");
+        assert_eq!(info.version, "9.9.9");
+        assert_eq!(info.url, "http://127.0.0.1/x.zip");
+        assert_eq!(parse_manifest(manifest, "9.9.9"), None);
+        assert_eq!(parse_manifest("sin json", "0.0.1"), None);
+    }
+
+    #[test]
+    fn footer_prefers_update_notice() {
+        let mut model = model_with(Screen::Estado);
+        model.update = Some(super::UpdateInfo {
+            version: "0.0.2".to_string(),
+            url: "http://127.0.0.1/x.zip".to_string(),
+        });
+        assert!(footer_status_text(&model).contains("0.0.2"));
+        model.update = None;
+        assert_eq!(footer_status_text(&model), "Daemon conectado");
     }
 
     #[test]

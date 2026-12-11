@@ -38,17 +38,19 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMessageW, IDC_ARROW, IDC_HAND, IDI_APPLICATION, IMAGE_ICON, IsWindowVisible,
     LR_LOADFROMFILE, LoadCursorW, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETICON, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WNDCLASSW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -803,10 +805,11 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
     let old = unsafe { select_brush_pen(memdc, dot_brush, assets.pen_line()) };
     let _ = unsafe { Ellipse(memdc, dot.left, dot.top, dot.right, dot.bottom) };
     unsafe { restore_objects(memdc, old) };
-    let conn_text = if model.connected {
-        "Daemon conectado"
+    let footer_text_value = state::footer_status_text(&model);
+    let footer_color = if model.update.is_some() {
+        ACCENT
     } else {
-        "Sin conexión con el daemon"
+        MUTED
     };
     let footer_text = RECT {
         left: dot.right + scale(8, dpi),
@@ -817,10 +820,10 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
     unsafe {
         draw_text(
             memdc,
-            conn_text,
+            &footer_text_value,
             footer_text,
             assets.font_small(),
-            MUTED,
+            footer_color,
             DT_LEFT,
         )
     };
@@ -1004,6 +1007,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let x = (lparam.0 & 0xFFFF) as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i32;
             if let Some((layout, _)) = current_layout(hwnd) {
+                let model_now = model_snapshot();
+                if let Some(info) = &model_now.update {
+                    if rect_contains(&layout.footer, x, y) {
+                        open_external(&info.url);
+                        return LRESULT(0);
+                    }
+                }
                 if let Some(mode) = hit_pill(&layout, x, y) {
                     if let Some(shared) = shared() {
                         state::request_mode(&shared, mode);
@@ -1119,6 +1129,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+fn make_notify(hwnd_bits: usize) -> impl Fn() {
+    move || {
+        let target = HWND(hwnd_bits as *mut core::ffi::c_void);
+        let _ = unsafe { PostMessageW(Some(target), UPDATE_MSG, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+fn open_external(url: &str) {
+    let wide_url: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let verb_w: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let _ = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(wide_url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut pipe_name = "Aura.Agent.v1".to_string();
@@ -1231,11 +1263,9 @@ fn main() {
 
         // Hilo del pipe: despierta a la ventana con UPDATE_MSG solo ante cambios.
         let hwnd_bits = hwnd.0 as usize;
-        let _pipe_thread = state::run_pipe_thread(shared, pipe_name, move || {
-            let target = HWND(hwnd_bits as *mut core::ffi::c_void);
-            let _ = PostMessageW(Some(target), UPDATE_MSG, WPARAM(0), LPARAM(0));
-        });
-
+        let _pipe_thread =
+            state::run_pipe_thread(shared.clone(), pipe_name, make_notify(hwnd_bits));
+        let _update_thread = state::run_update_thread(shared, make_notify(hwnd_bits));
         // Arranque oculto en la bandeja: la ventana nace sin mostrarse.
         dump_state_file();
 
