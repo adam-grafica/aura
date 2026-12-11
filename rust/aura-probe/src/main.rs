@@ -37,6 +37,7 @@ fn main() {
         "install" => install(&args),
         "uninstall" => uninstall(&args),
         "ensure" => ensure(&args),
+        "config" => config_cmd(&args),
         "shadow" => shadow(&args),
         "version" | "--version" | "-V" => version(),
         other => {
@@ -48,7 +49,7 @@ fn main() {
                  stream [--hz N] [--seconds N] [--wait-ms N] | replay --corpus <ruta> [--json] \
                  | remote [--seconds N] [--no-display] [--persist] [--off] [--data-dir PATH] \
                  | daemon [--dry-run|--apply] [--pipe NAME] [--mutex NAME] [--data-dir PATH] \
-                   [--seconds N] [--stats] | install [--prefix PATH] [--data-dir PATH] [--from PATH] [--dry-run] [--skip-tasks] [--skip-run] [--skip-plan] [--skip-start] | uninstall [--prefix PATH] [--data-dir PATH] [--dry-run] [--purge-data] [--skip-restore] | ensure [--data-dir PATH] [--dry-run] | shadow [--seconds N] [--oracle PATH] [--out-dir PATH] [--verify-every N] | version]"
+                   [--seconds N] [--stats] | config [--data-dir PATH] | install [--prefix PATH] [--data-dir PATH] [--from PATH] [--dry-run] [--skip-tasks] [--skip-run] [--skip-plan] [--skip-start] | uninstall [--prefix PATH] [--data-dir PATH] [--dry-run] [--purge-data] [--skip-restore] | ensure [--data-dir PATH] [--dry-run] | shadow [--seconds N] [--oracle PATH] [--out-dir PATH] [--verify-every N] | version]"
             );
             2
         }
@@ -349,6 +350,14 @@ fn shadow(args: &[String]) -> i32 {
         out_dir,
         verify_every,
     })
+}
+
+fn config_cmd(args: &[String]) -> i32 {
+    let data_dir = value_of(args, "--data-dir")
+        .map_or_else(aura_probe::install::product_data_dir, PathBuf::from);
+    let cfg = aura_probe::daemon::config_store::load(&data_dir);
+    println!("{}", aura_probe::shadow::config_to_json(&cfg));
+    0
 }
 
 fn install(args: &[String]) -> i32 {

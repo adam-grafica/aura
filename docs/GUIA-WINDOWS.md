@@ -44,6 +44,26 @@ Si Windows insiste con el aviso de huella de carbono, ignorarlo: con Aura
 el ahorro lo hace el gobernador por demanda, no los topes fijos de esta
 pagina.
 
+## Si Windows te pisa el overlay (Ahorro de bateria)
+
+Aura corrige solo cualquier cambio externo del overlay en su chequeo de
+cada minuto y lo deja en el diario ("Overlay corregido a ..."). Si esa
+linea se repite, Windows esta forzando Eco (Ahorro de bateria activado o
+modo «Mejor eficacia» en bateria): aplica la tabla de arriba y dejara de
+pasar. No necesitas tocar el registro ni planes a mano.
+
+## Tu configuracion (opcional)
+
+El daemon lee %ProgramData%\Aura\config.json al arrancar si existe
+(lo crea el instalador con los valores por defecto). Claves principales:
+acBrightness, dcBrightness, idleDimBrightness, batteryEcoPercent,
+batteryCriticalPercent, thermalThrottleC/RecoverC, foregroundBoost
+("above", "high", "off"), enableEcoQos, umbrales de presion y demanda.
+Lista completa con Aura.exe config. Guardado el cambio hay que
+reiniciar el agente (tarea Aura Agent) para que surta efecto.
+hibernateInStandby/HibernateAfter son del plan y los fija el instalador
+(20 min por defecto) a dia de hoy.
+
 ## Que no hacer
 
 - No activistas el Ahorro de bateria de Windows «por si acaso»: con Aura va

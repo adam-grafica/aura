@@ -89,7 +89,7 @@ impl OverlayActuator {
 }
 
 /// GUID del perfil de overlay tal como `OverlayGuids.For` del oráculo.
-fn to_guid(profile: PowerProfile) -> GUID {
+pub(crate) fn to_guid(profile: PowerProfile) -> GUID {
     match profile {
         PowerProfile::Performance => parse_guid(overlay_guids::PERFORMANCE),
         PowerProfile::Eco => parse_guid(overlay_guids::ECO),

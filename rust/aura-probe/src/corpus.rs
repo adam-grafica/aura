@@ -627,7 +627,7 @@ fn find_key(text: &str, key: &str) -> Option<usize> {
     Some(pos + skip)
 }
 
-fn string_of(text: &str, key: &str) -> Option<String> {
+pub(crate) fn string_of(text: &str, key: &str) -> Option<String> {
     let start = find_key(text, key)?;
     let value = &text[start..];
     let bytes = value.as_bytes();
@@ -705,11 +705,11 @@ fn int_of(text: &str, key: &str) -> Option<i32> {
     string_of(text, key).and_then(|v| v.parse::<i32>().ok())
 }
 
-fn num_of(text: &str, key: &str) -> Option<f64> {
+pub(crate) fn num_of(text: &str, key: &str) -> Option<f64> {
     string_of(text, key).and_then(|v| v.parse::<f64>().ok())
 }
 
-fn bool_of(text: &str, key: &str) -> Option<bool> {
+pub(crate) fn bool_of(text: &str, key: &str) -> Option<bool> {
     string_of(text, key).map(|v| v == "true")
 }
 
@@ -776,7 +776,7 @@ fn strings_of(text: &str, key: &str) -> Vec<String> {
     out
 }
 
-fn duration_ms(span: &str, key: &str) -> Option<i128> {
+pub(crate) fn duration_ms(span: &str, key: &str) -> Option<i128> {
     let text = string_of(span, key)?;
     let parts: Vec<&str> = text.trim_matches('"').split(':').collect();
     if parts.len() != 3 {

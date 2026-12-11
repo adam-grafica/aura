@@ -10,6 +10,7 @@
 //! en modo real, lo reactiva si dejó de ser el activo (cada 60 s, como el oráculo).
 
 pub mod client;
+pub mod config_store;
 pub mod heartbeat;
 pub mod journal;
 pub mod lock;
@@ -27,12 +28,13 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, TRUE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::BOOL;
+use windows::core::{BOOL, GUID};
 
 use crate::actuators::boost::BoostActuator;
+use crate::actuators::overlay::OverlayActuator;
 use crate::actuators::remote::RemoteHold;
 use crate::actuators::snapshot::{ensure_active_scheme, format_scheme, parse_scheme};
-use crate::corpus::{Config, Mode};
+use crate::corpus::Mode;
 use crate::engine::governor::{
     Decision, DryRunActuator, Governor, PowerActuator, PowerProfile, SAMPLER_INTERVAL_MS,
 };
@@ -198,7 +200,11 @@ fn run_inner<A: PowerActuator + 'static>(
     };
 
     let mode = Arc::new(Mutex::new(Mode::Auto));
-    let governor = Governor::with_actuator(Config::default(), actuator);
+    let user_config = config_store::load(&options.data_dir);
+    if config_store::config_path(&options.data_dir).is_file() {
+        journal.write("Configuracion de usuario cargada (config.json).");
+    }
+    let governor = Governor::with_actuator(user_config, actuator);
     let mut sampler =
         Sampler::start_with_governor(governor, SAMPLER_INTERVAL_MS, Some(Arc::clone(&mode)));
     let state = sampler.handle();
@@ -264,14 +270,14 @@ fn run_inner<A: PowerActuator + 'static>(
 
         heartbeat.beat("reconcile");
 
-        // Plan base: en modo real, si el plan de Aura dejó de ser el activo (un
-        // cambio externo, p. ej. la reversión destructiva de la ventana R4), se
-        // reactiva, como el oráculo cada minuto. En dry-run no se toca el sistema.
+        // Plan base y overlay: en modo real, cada 60 s se corrige cualquier
+        // desvio externo (el usuario o Windows cambio el plan/el overlay, p. ej.
+        // el Ahorro de bateria). En dry-run no se toca el sistema.
         if options.apply {
-            if let Some(plan) = aura_plan.as_ref() {
-                let due = last_plan_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
-                if due {
-                    last_plan_check = Some(Instant::now());
+            let due = last_plan_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+            if due {
+                last_plan_check = Some(Instant::now());
+                if let Some(plan) = aura_plan.as_ref() {
                     match ensure_active_scheme(plan) {
                         Ok(true) => journal
                             .write(&format!("Plan Aura reactivado ({}).", format_scheme(plan))),
@@ -282,6 +288,7 @@ fn run_inner<A: PowerActuator + 'static>(
                         )),
                     }
                 }
+                enforce_overlay(&state, &journal);
             }
         }
 
@@ -326,6 +333,46 @@ fn print_stats(started: Instant) {
 }
 
 /// Aplica o suelta el boost del primer plano según la última decisión.
+/// Corrige el overlay si Windows o el usuario lo han cambiado contra el
+/// perfil vigente: se lee el real, se compara con el deseado y se reaplica
+/// avisando en el diario (una linea por correccion; la propia correccion
+/// deja el sistema alineado, sin bucle de peleas).
+fn enforce_overlay(state: &Arc<Mutex<SampledState>>, journal: &Journal) {
+    let Some(profile) = state
+        .lock()
+        .ok()
+        .and_then(|g| g.decision.as_ref().map(|d| d.profile))
+    else {
+        return;
+    };
+    let actuator = OverlayActuator;
+    let desired = crate::actuators::overlay::to_guid(profile);
+    let Some(actual) = actuator.actual_guid() else {
+        return;
+    };
+    if overlay_mismatch(Some(actual), desired) {
+        let before = actuator
+            .get_actual()
+            .map_or_else(|| "?".to_string(), |p| p.as_str().to_string());
+        match actuator.set_guid(&desired) {
+            Ok(()) => journal.write(&format!(
+                "Overlay corregido a {} (el sistema tenia {}; posible ajuste manual de Windows o Ahorro de bateria).",
+                profile.as_str(),
+                before
+            )),
+            Err(code) => journal.write(&format!(
+                "No se pudo corregir el overlay a {}: codigo {code}.",
+                profile.as_str()
+            )),
+        }
+    }
+}
+
+/// true si el overlay real no es el deseado para el perfil.
+fn overlay_mismatch(actual: Option<GUID>, desired: GUID) -> bool {
+    actual.is_some_and(|a| a != desired)
+}
+
 fn apply_boost(
     boost: &BoostActuator,
     boosted_pid: &mut u32,
@@ -503,6 +550,17 @@ mod tests {
             first.join().expect("hilo del primer daemon"),
             Ok(DaemonExit::Stopped)
         );
+    }
+
+    #[test]
+    fn overlay_mismatch_only_when_actual_differs() {
+        let desired = windows::core::GUID::from_u128(1);
+        assert!(!super::overlay_mismatch(Some(desired), desired));
+        assert!(super::overlay_mismatch(
+            Some(windows::core::GUID::from_u128(2)),
+            desired
+        ));
+        assert!(!super::overlay_mismatch(None, desired));
     }
 
     #[test]

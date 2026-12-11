@@ -31,7 +31,7 @@ use windows::core::{GUID, PCWSTR, PWSTR};
 
 use crate::actuators::overlay::OverlayActuator;
 use crate::actuators::snapshot::{ActuatorSnapshot, format_scheme, parse_scheme, scheme_exists};
-use crate::corpus::parse_iso8601;
+use crate::corpus::{Config, parse_iso8601};
 use crate::daemon::journal::Journal;
 use crate::daemon::snapshot_store::{self, LoadOutcome, StoredSnapshot};
 use crate::daemon::{default_data_dir, is_elevated};
@@ -564,6 +564,7 @@ struct InstallCtx {
     daemon_backup: Option<PathBuf>,
     vbs_backup: Option<PathBuf>,
     vbs_existed: bool,
+    created_config: bool,
 }
 
 fn snapshot_path(data_dir: &Path) -> PathBuf {
@@ -734,6 +735,9 @@ fn rollback_install(ctx: &InstallCtx, journal: &Journal, options: &InstallOption
     if let Some(created) = ctx.created_scheme.as_ref() {
         let _ = run_capture("powercfg.exe", &["/delete", &format_scheme(created)]);
     }
+    if ctx.created_config {
+        let _ = fs::remove_file(options.data_dir.join("config.json"));
+    }
     if let Some(backup) = &ctx.vbs_backup {
         let _ = fs::copy(backup, ctx.prefix.join("Aura.hidden.vbs"));
         let _ = fs::remove_file(backup);
@@ -829,6 +833,7 @@ pub fn run_install(options: &InstallOptions, raw_args: &[String]) -> i32 {
         daemon_backup: None,
         vbs_backup: None,
         vbs_existed: false,
+        created_config: false,
     };
 
     let steps = install_steps(
@@ -864,6 +869,16 @@ fn install_steps(
     let (stored, aura_plan, created_scheme) = prepare_snapshot(options, journal)?;
     ctx.created_scheme = created_scheme;
     ctx.original_scheme = parse_scheme(&stored.original_scheme);
+    {
+        let config_path = options.data_dir.join("config.json");
+        if !config_path.is_file() {
+            let text = format!("{}\n", crate::shadow::config_to_json(&Config::default()));
+            fs::write(&config_path, text)
+                .map_err(|e| format!("no se pudo escribir config.json por defecto: {e}"))?;
+            ctx.created_config = true;
+            journal.write("config.json por defecto creado (ajustable por el usuario).");
+        }
+    }
 
     if !options.skip_plan {
         let plan = aura_plan.ok_or("falta el GUID del plan Aura")?;

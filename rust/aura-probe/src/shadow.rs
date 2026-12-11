@@ -350,7 +350,8 @@ fn header_to_json(config: &Config, started_at_ns: i128) -> String {
 /// (orden de `AuraConfig` y formato de `System.Text.Json` con `CamelCase`). Los dos
 /// ultimos campos no existen en el Config de Rust: son los valores documentados
 /// de `AuraConfig` (`HibernateInStandby` true, `HibernateAfter` 20 min).
-fn config_to_json(c: &Config) -> String {
+#[must_use]
+pub fn config_to_json(c: &Config) -> String {
     fn num(v: f64) -> String {
         if v.is_finite() {
             format!("{v}")
