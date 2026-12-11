@@ -400,4 +400,5 @@ del arranque oculto y commitear el trabajo de branding/icono/arranque + este inf
 - **2026-12-10:** hueco de R4 cerrado: el daemon Rust reactiva el plan Aura cada 60 s en modo real (paridad con el oráculo); 97+5 tests y clippy en verde.
 - **2026-12-10:** R5 implementada y lanzada (72 h, PID 2208): supervisor `aura-probe shadow` con verificacion del oraculo instalado sobre entradas identicas y parada automatica ante divergencias.
 - **2026-12-10:** R6 paso 1 listo: cliente publico del pipe v1 en aura-probe (PipeClient + parser de Status/Reply), probado contra el servidor real; falta la UI.
+- **2026-12-10:** R6 panel completo: crate aura-panel (bandeja, 3 pantallas, teclado, DPI) conectado al pipe v1 y medido (arranque ~100 ms, WS ~9,5 MB); informe r6-panel. Pendiente revision visual e icono incrustado.
 - Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.
