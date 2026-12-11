@@ -57,6 +57,18 @@ DESINSTALAR
   la clave de Inicio y la carpeta del programa. El snapshot se conserva para
   una reinstalacion segura; --purge-data lo borra tambien.
 
+AJUSTES DE WINDOWS RECOMENDADOS (importante)
+  Configuracion > Sistema > Energia y bateria:
+  - Ahorro de energia: Nunca (apagar el automatico). Aura ya gobierna el
+    ahorro (perfil Eco, brillo reducido y EcoQoS) solo cuando toca; el
+    ahorro de Windows forzaria su modo encima y pelearian dos gobernadores.
+  - Modo de energia con bateria: Equilibrado. Con corriente alterna:
+    Maximo rendimiento o Equilibrado, indiferente (Aura decide el overlay).
+  - Tiempos de pantalla/suspension: dejalos como queden tras instalar;
+    son los valores del plan Aura Dynamic (pantalla 10 min CA / 3 min DC,
+    suspension 30 min CA / 15 min DC, hibernacion a los 20 min en DC).
+  Si los cambias aqui, estas editando el plan de Aura.
+
 QUE HACE AURA
   Gobierna energia y fluidez sin LLM: observa sensores reales y aplica
   perfil, brillo, EcoQoS y prioridad del primer plano con reversibilidad

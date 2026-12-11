@@ -1,0 +1,46 @@
+# Guia de Windows para usuarios de Aura
+
+Aura gobierna la energia y la fluidez de este equipo. Windows tambien trae
+su propio gobernador (modo de energia, Ahorro de bateria, tiempos del plan).
+Si los dos mandan a la vez, se pisan: el panel de Aura y el ajuste de Windows
+se contradicen y el resultado es peor que con cualquiera de los dos solo.
+Estas son las recomendaciones oficiales para usar Aura, verificadas en esta
+maquina (Dell Latitude 5400, Windows 11):
+
+## Que poner en Configuracion > Sistema > Energia y bateria
+
+| Ajuste | Recomendado | Por que |
+|---|---|---|
+| Ahorro de energia (automatico) | **Nunca** | Aura ya ahorra (Eco, brillo 55 %/30 %, EcoQoS, apagados). El ahorro de Windows fuerza su modo al llegar al umbral: capa la CPU aunque una app necesite potencia y baja el brillo por encima de lo que Aura decidio. Dos gobernadores, peor resultado. |
+| Modo de energia **con bateria** | **Equilibrado** | «Mejor eficacia energetica» fija el overlay Eco siempre; Aura necesita poder saltar a Rendimiento cuando una app lo exige aun en bateria. Equilibrado es neutral: manda Aura. |
+| Modo de energia **con corriente alterna** | Maximo rendimiento o Equilibrado | Indistinto: en CA Aura trabaja en Rendimiento con demanda y el overlay lo aplica el gobernador. |
+| Pantalla / suspension (CA y DC) | **Dejar como queden tras instalar** | Esa pantalla edita el esquema activo, que tras instalar es **Aura Dynamic**: CA pantalla 10 min / suspension 30 min; DC pantalla 3 min / suspension 15 min; hibernacion a los 20 min en DC. Cambiarlos es retocar el plan de Aura (la reinstalacion restablece los valores estaticos). No pongas «Nunca» en pantalla/suspension: la pantalla quedaria encendida y la bateria vuela. |
+
+## Que pasa al desenchufar (comportamiento disenado)
+
+1. El anillo y los vatios del panel muestran la descarga real; la autonomia
+   se estima por la **pendiente real de consumo** (no por el instante).
+2. Sin demanda, el perfil pasa a Eco y el brillo baja a 55 % (30 % si no
+   tocas nada durante 2 minutos).
+3. Si una app exige CPU de forma sostenida, el perfil vuelve a Rendimiento
+   aun en bateria: fluidez primero cuando hace falta.
+4. A los 3 min se apaga la pantalla, a los 15 min duerme y a los 20 min
+   hiberna (consumo casi cero). Al volver, todo sigue donde estaba.
+
+## Que no hacer
+
+- No activistas el Ahorro de bateria de Windows «por si acaso»: con Aura va
+  en tu contra (puede incluso descargar mas rapido, porque las tareas se
+  alargan a media potencia en vez de terminar y dormir).
+- No cambies el plan activo a uno de Windows (Equilibrado/Mejor bateria de
+  fabrica): perderias los valores estaticos de Aura (EPP, boost, parking,
+  tiempos). Aura reactiva su plan si detecta el cambio, pero la pelea es
+  ruido innecesario.
+- No uses programas de «optimizacion» de terceros con tweaks de red/CPU sin
+  medir: Aura solo toca APIs documentadas y reversibles del plan de energia.
+
+## Desinstalar
+
+Aura.exe uninstall (elevado) restaura tu plan, overlay, brillo y tiempos
+originales desde el snapshot guardado al instalar, y quita tareas y accesos.
+El snapshot se conserva por seguridad; --purge-data lo borra tambien.

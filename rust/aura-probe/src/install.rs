@@ -994,6 +994,10 @@ fn install_steps(
             ctx.prefix.display()
         )),
     }
+    println!(
+        "Recomendacion: en Configuracion de Windows deja el modo de energia en Equilibrado (bateria) y el Ahorro de bateria en Nunca; Aura ya gobierna el ahorro y la fluidez."
+    );
+    println!("Guia completa: docs/GUIA-WINDOWS.md dentro del repositorio (o LEEME.txt del ZIP).");
     Ok(())
 }
 
