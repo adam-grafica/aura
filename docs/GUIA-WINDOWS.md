@@ -76,6 +76,18 @@ reiniciar el agente (tarea Aura Agent) para que surta efecto.
 hibernateInStandby/HibernateAfter son del plan y los fija el instalador
 (20 min por defecto) a dia de hoy.
 
+## Actualizar Aura
+
+El panel comprueba cada dia si hay una version mas nueva (manifiesto
+latest.json publicado con cada release). Si la hay, el pie del panel lo
+avisa en azul («Actualizacion X disponible - clic para descargar»): un
+clic abre la descarga en tu navegador. Descarga el ZIP nuevo, ejecuta
+AuraSetup.exe y reinstala encima: tu config.json y tu snapshot se conservan
+(no se sobrescriben), y el asistente termina igual que la primera vez,
+con la guia abierta. La aplicacion automatica en segundo plano llegara
+cuando el canal de releases este firmado y publicado. La version actual
+va en el nombre del ZIP y la imprime Aura.exe config.
+
 ## Que no hacer
 
 - No activistas el Ahorro de bateria de Windows «por si acaso»: con Aura va

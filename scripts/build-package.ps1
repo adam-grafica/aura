@@ -18,6 +18,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $targetDir = Join-Path $root "artifacts\cargo-target-r7"
 $probeExe = Join-Path $targetDir "release\aura-probe.exe"
 $panelExe = Join-Path $targetDir "release\aura-panel.exe"
+$setupExe = Join-Path $targetDir "release\aura-setup.exe"
 
 Push-Location $root
 try {
@@ -27,6 +28,9 @@ try {
     Write-Host "Compilando aura-panel (release, -j 1)..."
     cargo build --release -j 1 --manifest-path "rust\aura-panel\Cargo.toml" --target-dir $targetDir
     if ($LASTEXITCODE -ne 0) { throw "cargo build aura-panel fallo ($LASTEXITCODE)" }
+    Write-Host "Compilando aura-setup (release, -j 1)..."
+    cargo build --release -j 1 --manifest-path "rust\aura-setup\Cargo.toml" --target-dir $targetDir
+    if ($LASTEXITCODE -ne 0) { throw "cargo build aura-setup fallo ($LASTEXITCODE)" }
 
     $staging = Join-Path $OutDir "rust\staging"
     if (Test-Path $staging) {
@@ -39,6 +43,8 @@ try {
 
     Copy-Item $probeExe (Join-Path $staging "Aura.exe") -Force
     Copy-Item $panelExe (Join-Path $staging "panel\Aura.Panel.exe") -Force
+    Copy-Item $setupExe (Join-Path $staging "AuraSetup.exe") -Force
+    Copy-Item (Join-Path $root "assets\branding\aura-wizard.bmp") (Join-Path $staging "aura-wizard.bmp") -Force
     Copy-Item (Join-Path $root "assets\branding\aura.ico") (Join-Path $staging "aura.ico") -Force
     $guiaDir = Join-Path $staging "guia"
     New-Item -ItemType Directory -Force -Path $guiaDir | Out-Null

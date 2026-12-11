@@ -55,6 +55,8 @@ mod ids {
     pub const SUB_SLEEP: &str = "238c9fa8-0aad-41ed-83f4-97be242c8f20";
     pub const SUB_BUTTONS: &str = "4f971e89-eebd-4455-a8de-9e59040e7347";
     pub const SUB_VIDEO: &str = "7516b95f-f776-4464-8c53-06167f40cc99";
+    pub const SUB_WIRELESS: &str = "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1";
+    pub const WIRELESS_POWER_MODE: &str = "12bbebe6-58d6-4636-95bb-3217ef867c1a";
     pub const PROCESSOR_MIN: &str = "893dee8e-2bef-41e0-89c6-b55d0929964c";
     pub const PROCESSOR_MAX: &str = "bc5038f7-23e0-4960-96da-33abaf5935ec";
     pub const ENERGY_PERF_PREFERENCE: &str = "36687f9e-e3a5-4dbf-b1dc-15eb381c6863";
@@ -90,6 +92,12 @@ pub struct InstallOptions {
     pub skip_plan: bool,
     /// No arrancar el agente ni el panel al terminar.
     pub skip_start: bool,
+    /// No escribir el modo de ahorro del adaptador inalambrico en el plan.
+    pub skip_network: bool,
+    /// No escribir los valores DC (bateria) del plan; solo AC.
+    pub skip_battery: bool,
+    /// Abrir la guia de Windows al terminar una instalacion real.
+    pub open_guide: bool,
     /// Marca interna: este proceso ya es la copia relanzada con UAC.
     pub elevated: bool,
 }
@@ -235,14 +243,17 @@ fn ensure_aura_plan() -> Result<(GUID, bool), String> {
 
 /// Valores estaticos del plan, campo a campo como `ApplyStaticValuesAsync` del
 /// oraculo: (subgrupo, ajuste, corriente alterna, bateria).
-fn static_values() -> Vec<(&'static str, &'static str, Option<u32>, Option<u32>)> {
+fn static_values(
+    include_network: bool,
+    include_battery_dc: bool,
+) -> Vec<(&'static str, &'static str, Option<u32>, Option<u32>)> {
     use ids::{
         BATTERY_ACTION_CRITICAL, BATTERY_LEVEL_LOW, CORE_PARKING_MAX, CORE_PARKING_MIN,
         ENERGY_PERF_PREFERENCE, HIBERNATE_IDLE, PERFORMANCE_BOOST_MODE, PERFORMANCE_BOOST_POLICY,
         PROCESSOR_MAX, PROCESSOR_MIN, RTC_WAKE, STANDBY_IDLE, SUB_BUTTONS, SUB_PROCESSOR,
-        SUB_SLEEP, SUB_VIDEO, VIDEO_IDLE,
+        SUB_SLEEP, SUB_VIDEO, SUB_WIRELESS, VIDEO_IDLE, WIRELESS_POWER_MODE,
     };
-    vec![
+    let mut values = vec![
         (SUB_PROCESSOR, PROCESSOR_MIN, Some(5), Some(5)),
         (SUB_PROCESSOR, PROCESSOR_MAX, Some(100), Some(100)),
         (SUB_PROCESSOR, ENERGY_PERF_PREFERENCE, Some(0), Some(70)),
@@ -256,15 +267,34 @@ fn static_values() -> Vec<(&'static str, &'static str, Option<u32>, Option<u32>)
         (SUB_SLEEP, RTC_WAKE, Some(1), Some(0)),
         (SUB_BUTTONS, BATTERY_LEVEL_LOW, None, Some(15)),
         (SUB_BUTTONS, BATTERY_ACTION_CRITICAL, None, Some(2)),
-    ]
+    ];
+    if include_network {
+        // Adaptador inalambrico siempre en rendimiento maximo (indice 0):
+        // sin estados de ahorro de radio que anaden latencia y microcortes.
+        // Verificado en la maquina de desarrollo: el DC heredado era 2 (medio).
+        values.push((SUB_WIRELESS, WIRELESS_POWER_MODE, Some(0), Some(0)));
+    }
+    if include_battery_dc {
+        values
+    } else {
+        values
+            .into_iter()
+            .map(|(sub, setting, ac, _dc)| (sub, setting, ac, None))
+            .collect()
+    }
 }
 
-fn apply_static_values(plan: &GUID, journal: &Journal) -> Result<(), String> {
+fn apply_static_values(
+    plan: &GUID,
+    journal: &Journal,
+    include_network: bool,
+    include_battery_dc: bool,
+) -> Result<(), String> {
     // El oraculo desestima el bool de cada escritura: un ajuste que Windows no
     // encuentra en ese subgrupo no debe abortar la instalacion. Se avisa en el
     // diario y se continua (el plan conserva el valor del duplicado).
     let mut failures = 0u32;
-    for (sub, setting, ac, dc) in static_values() {
+    for (sub, setting, ac, dc) in static_values(include_network, include_battery_dc) {
         let sub_guid = parse_scheme(sub).ok_or("GUID de subgrupo invalido")?;
         let set_guid = parse_scheme(setting).ok_or("GUID de ajuste invalido")?;
         if let Some(value) = ac {
@@ -882,7 +912,7 @@ fn install_steps(
 
     if !options.skip_plan {
         let plan = aura_plan.ok_or("falta el GUID del plan Aura")?;
-        apply_static_values(&plan, journal)?;
+        apply_static_values(&plan, journal, !options.skip_network, !options.skip_battery)?;
         activate_plan(&plan)?;
         ctx.activated_plan = true;
     }
@@ -1042,7 +1072,7 @@ fn install_steps(
         "Recomendacion: en Configuracion de Windows deja el modo de energia en Equilibrado (bateria) y el Ahorro de bateria en Nunca; Aura ya gobierna el ahorro y la fluidez."
     );
     println!("Guia completa: docs/GUIA-WINDOWS.md dentro del repositorio (o LEEME.txt del ZIP).");
-    if !options.skip_tasks {
+    if options.open_guide && !options.skip_tasks {
         open_guide(&ctx.prefix);
     }
     Ok(())
@@ -1370,12 +1400,20 @@ mod tests {
 
     #[test]
     fn video_idle_uses_the_video_subgroup() {
-        let values = super::static_values();
+        let values = super::static_values(true, true);
         let video = values
             .iter()
             .find(|(_, setting, _, _)| *setting == super::ids::VIDEO_IDLE)
             .expect("video idle presente");
         assert_eq!(video.0, super::ids::SUB_VIDEO);
+        let without_network = super::static_values(false, true);
+        assert!(
+            !without_network
+                .iter()
+                .any(|(_, s, _, _)| *s == super::ids::WIRELESS_POWER_MODE)
+        );
+        let without_dc = super::static_values(true, false);
+        assert!(without_dc.iter().all(|(_, _, _, dc)| dc.is_none()));
     }
 
     #[test]
