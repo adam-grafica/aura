@@ -323,6 +323,70 @@ pub fn scheme_exists(scheme: &GUID) -> bool {
     }
 }
 
+/// Parsea el GUID de un plan desde su forma textual y devuelve `None` si no es un
+/// GUID válido (grupos 8-4-4-4-12 hex, con llaves opcionales alrededor). A
+/// diferencia de `parse_guid` (constantes del oráculo, GUID vacío ante error),
+/// esto valida entrada externa: un `snapshot.json` manipulado no debe convertirse
+/// en un GUID al azar que luego se intente activar.
+#[must_use]
+pub fn parse_scheme(text: &str) -> Option<GUID> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix('{')
+        .and_then(|t| t.strip_suffix('}'))
+        .unwrap_or(text);
+    let parts: Vec<&str> = text.split('-').collect();
+    if parts.len() != 5 || parts.iter().map(|p| p.len()).collect::<Vec<_>>() != [8, 4, 4, 4, 12] {
+        return None;
+    }
+    let d1 = u32::from_str_radix(parts[0], 16).ok()?;
+    let d2 = u16::from_str_radix(parts[1], 16).ok()?;
+    let d3 = u16::from_str_radix(parts[2], 16).ok()?;
+    let mut d4 = [0u8; 8];
+    for (i, byte) in d4.iter_mut().enumerate() {
+        let (group, offset) = if i < 2 {
+            (parts[3], i * 2)
+        } else {
+            (parts[4], (i - 2) * 2)
+        };
+        *byte = u8::from_str_radix(group.get(offset..offset + 2)?, 16).ok()?;
+    }
+    Some(GUID::from_values(d1, d2, d3, d4))
+}
+
+/// Devuelve el GUID como cadena canónica con guiones (`xxxxxxxx-xxxx-...`),
+/// la forma en que el oráculo lo escribe en el diario.
+#[must_use]
+pub fn format_scheme(plan: &GUID) -> String {
+    let hex = plan_to_string(plan);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// ¿Hay que activar `wanted`? Solo si el plan existe y no es el activo. Puro
+/// para poder probarse sin tocar el sistema.
+fn activation_needed(active: Option<GUID>, wanted: &GUID, exists: bool) -> bool {
+    exists && active != Some(*wanted)
+}
+
+/// Reactiva el plan de Aura si dejó de ser el activo, como el bucle del
+/// oráculo (comprobación cada minuto en modo real). Devuelve `Ok(true)` si se
+/// activó ahora, `Ok(false)` si ya estaba activo o el plan ya no existe, y
+/// `Err` con el código de la API si la activación falló.
+pub fn ensure_active_scheme(plan: &GUID) -> Result<bool, u32> {
+    if !activation_needed(read_active_scheme(), plan, scheme_exists(plan)) {
+        return Ok(false);
+    }
+    write_active_scheme(plan)?;
+    Ok(true)
+}
+
 /// Llama a `PowerGetActiveScheme` y devuelve el GUID del plan activo, o `None` si la
 /// llamada falla. El GUID devuelto por la API se copia y el puntero se libera al
 /// momento con `LocalFree`.
@@ -456,7 +520,8 @@ fn plan_to_string(plan: &GUID) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActuatorSnapshot, brightness_was_manual, parse_guid, plan_to_string, scheme_exists,
+        ActuatorSnapshot, activation_needed, brightness_was_manual, format_scheme, parse_guid,
+        parse_scheme, plan_to_string, scheme_exists,
     };
     use windows::core::GUID;
 
@@ -491,6 +556,36 @@ mod tests {
         let g = parse_guid("ded574b5-45a0-4f42-8737-46345c09c238");
         let s = plan_to_string(&g);
         assert_eq!(s, "ded574b545a04f42873746345c09c238");
+    }
+
+    #[test]
+    fn parse_scheme_accepts_canonical_and_braced_guids() {
+        let g = parse_scheme("3f145968-4a13-42e6-b27d-15453dbd871f").expect("guid aura");
+        assert_eq!(format_scheme(&g), "3f145968-4a13-42e6-b27d-15453dbd871f");
+        assert_eq!(
+            parse_scheme("{3F145968-4A13-42E6-B27D-15453DBD871F}"),
+            Some(g)
+        );
+    }
+
+    #[test]
+    fn parse_scheme_rejects_malformed_input() {
+        assert_eq!(parse_scheme(""), None);
+        assert_eq!(parse_scheme("no-es-un-guid"), None);
+        assert_eq!(parse_scheme("3f145968-4a13-42e6-b27d"), None);
+        assert_eq!(parse_scheme("zz145968-4a13-42e6-b27d-15453dbd871f"), None);
+        assert_eq!(parse_scheme("3f1459684a1342e6b27d15453dbd871f"), None);
+    }
+
+    #[test]
+    fn activation_needed_only_when_plan_exists_and_is_not_active() {
+        let wanted = parse_scheme("3f145968-4a13-42e6-b27d-15453dbd871f").expect("guid aura");
+        let other = parse_scheme("381b4222-f694-41f0-9685-ff5bb260df2e").expect("guid equilibrado");
+        assert!(!activation_needed(Some(wanted), &wanted, true));
+        assert!(activation_needed(Some(other), &wanted, true));
+        assert!(activation_needed(None, &wanted, true));
+        assert!(!activation_needed(Some(other), &wanted, false));
+        assert!(!activation_needed(None, &wanted, false));
     }
 
     #[test]

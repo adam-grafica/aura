@@ -6,7 +6,8 @@
 //!
 //! Seguridad: `run` arranca en modo de prueba salvo que `apply` sea verdadero, y
 //! `apply` exige un token elevado. El daemon nunca captura ni restaura el snapshot
-//! por su cuenta: solo lee `AuraScheme` para conocer el plan que Aura debería tener.
+//! por su cuenta: lee `AuraScheme` para conocer el plan que Aura debería tener y, solo
+//! en modo real, lo reactiva si dejó de ser el activo (cada 60 s, como el oráculo).
 
 pub mod heartbeat;
 pub mod journal;
@@ -29,6 +30,7 @@ use windows::core::BOOL;
 
 use crate::actuators::boost::BoostActuator;
 use crate::actuators::remote::RemoteHold;
+use crate::actuators::snapshot::{ensure_active_scheme, format_scheme, parse_scheme};
 use crate::corpus::{Config, Mode};
 use crate::engine::governor::{
     Decision, DryRunActuator, Governor, PowerActuator, PowerProfile, SAMPLER_INTERVAL_MS,
@@ -154,18 +156,23 @@ fn run_inner<A: PowerActuator + 'static>(
     install_ctrl_handler(&journal);
 
     let snapshot_path = options.data_dir.join("snapshot.json");
-    match snapshot_store::load(&snapshot_path) {
-        snapshot_store::LoadOutcome::Loaded(snapshot) => match &snapshot.aura_scheme {
-            Some(scheme) => journal.write(&format!("Snapshot cargado: plan Aura {scheme}.")),
-            None => journal.write("Snapshot cargado sin plan Aura."),
-        },
+    let aura_plan = match snapshot_store::load(&snapshot_path) {
+        snapshot_store::LoadOutcome::Loaded(snapshot) => {
+            match &snapshot.aura_scheme {
+                Some(scheme) => journal.write(&format!("Snapshot cargado: plan Aura {scheme}.")),
+                None => journal.write("Snapshot cargado sin plan Aura."),
+            }
+            snapshot.aura_scheme.as_deref().and_then(parse_scheme)
+        }
         snapshot_store::LoadOutcome::Corrupt => {
             journal.write("Snapshot ilegible: se apartó y se sigue sin estado original.");
+            None
         }
         snapshot_store::LoadOutcome::Missing => {
             journal.write("No hay snapshot guardado.");
+            None
         }
-    }
+    };
 
     let remote_path = options.data_dir.join("remote.json");
     let remote_intent = remote_store::load(&remote_path);
@@ -215,6 +222,7 @@ fn run_inner<A: PowerActuator + 'static>(
     let mut last_seq = 0u64;
     let mut last_profile: Option<PowerProfile> = None;
     let mut heartbeat = Heartbeat::new(options.data_dir.join("state.json"));
+    let mut last_plan_check: Option<Instant> = None;
 
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -254,6 +262,27 @@ fn run_inner<A: PowerActuator + 'static>(
         }
 
         heartbeat.beat("reconcile");
+
+        // Plan base: en modo real, si el plan de Aura dejó de ser el activo (un
+        // cambio externo, p. ej. la reversión destructiva de la ventana R4), se
+        // reactiva, como el oráculo cada minuto. En dry-run no se toca el sistema.
+        if options.apply {
+            if let Some(plan) = aura_plan.as_ref() {
+                let due = last_plan_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+                if due {
+                    last_plan_check = Some(Instant::now());
+                    match ensure_active_scheme(plan) {
+                        Ok(true) => journal
+                            .write(&format!("Plan Aura reactivado ({}).", format_scheme(plan))),
+                        Ok(false) => {}
+                        Err(code) => journal.write(&format!(
+                            "No se pudo reactivar el plan Aura ({}): código {code}.",
+                            format_scheme(plan)
+                        )),
+                    }
+                }
+            }
+        }
 
         if options.stats {
             print_stats(started);

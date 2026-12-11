@@ -169,7 +169,7 @@ regresión. Ver §10 y `docs/reports/2026-12-10-presupuesto-memoria-daemon.md`.
 - El boost real es prioridad de proceso (`AboveNormal`), no una solicitud de energía; el
   guion pedía `powercfg /requests` y se corrigió.
 - El modo cambia overlay, brillo y prioridad; el GUID del plan base sigue siendo Aura Dynamic.
-- **Hueco abierto:** el daemon Rust no reactiva el plan base Aura tras un cambio externo.
+- **Hueco cerrado (2026-12-10):** el daemon Rust, solo en modo real (`--apply`), comprueba cada 60 s que el plan Aura siga activo y lo reactiva si cambió (`ensure_active_scheme` en `actuators/snapshot.rs`: existe + no activo → `PowerSetActiveScheme` + diario «Plan Aura reactivado (GUID)»), con paridad al bucle del oráculo .NET; en dry-run no toca el sistema. `parse_scheme` valida el GUID del snapshot antes de usarlo. Verificado: `cargo test` 97+5 en verde (3 tests nuevos) y clippy `-D warnings` limpio. La reversión de la ventana quedó parcialmente histórica: con este cambio, el daemon en marcha habría devuelto el plan a Aura Dynamic.
   `PowerSetActiveScheme` existe en `actuators/snapshot.rs`, pero ningún camino del daemon lo
   llama; el .NET sí lo hace al arrancar. Es requisito para R8.
 - Reversión destructiva: plan original + brillo 50 → snapshot restaurado → brillo 90, pero el
@@ -395,4 +395,5 @@ del arranque oculto y commitear el trabajo de branding/icono/arranque + este inf
   lockup de marca listos; los PEs single-file de .NET no se parchean.
 - **2026-12-10:** WiFi corregido y verificado: 109 ciclos sin reconexión forzada, WLAN 8003 = 0 (informe wifi-intermitente).
 - **2026-12-10:** shell del harness corregido por la vía documentada (`shell` = powershell.EXE vía PATCH de config, reversible); verificado por API y `tools.shell`. Arranque oculto verificado (OK) tras el fix.
+- **2026-12-10:** hueco de R4 cerrado: el daemon Rust reactiva el plan Aura cada 60 s en modo real (paridad con el oráculo); 97+5 tests y clippy en verde.
 - Próxima revisión: al cerrar la puerta formal de R4 o al terminar el panel completo de R6.
