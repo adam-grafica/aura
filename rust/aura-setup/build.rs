@@ -32,11 +32,16 @@ fn main() {
             &out_dir.join("payload-Aura.Panel.exe"),
         );
         copy_if_present(&payload.join("aura.ico"), &out_dir.join("payload-aura.ico"));
+        copy_if_present(
+            &payload.join("guia").join("GUIA-WINDOWS.pdf"),
+            &out_dir.join("GUIA-WINDOWS.pdf"),
+        );
     } else {
         for name in [
             "payload-Aura.exe",
             "payload-Aura.Panel.exe",
             "payload-aura.ico",
+            "GUIA-WINDOWS.pdf",
         ] {
             let _ = std::fs::write(out_dir.join(name), b"");
         }
@@ -57,5 +62,9 @@ fn main() {
     copy_if_present(
         &repo_root.join("assets/guide/recomendaciones.png"),
         &out_dir.join("recomendaciones.png"),
+    );
+    copy_if_present(
+        &repo_root.join("assets/guide/energia-bateria.bmp"),
+        &out_dir.join("energia-bateria.bmp"),
     );
 }

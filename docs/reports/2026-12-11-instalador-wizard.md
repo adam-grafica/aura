@@ -53,3 +53,25 @@ panel avisa en azul y un clic abre la descarga. Actualizar hoy = bajar el
 exe nuevo y correr el asistente encima (conserva config.json y snapshot).
 Fase 2 con hosting y firma: descarga verificada por SHA-256 y aplicacion
 desatendida con el propio asistente en modo silencioso.
+
+
+## Actualizacion 2026-12-11: barra de progreso y pagina de configuracion
+
+- Crash de arranque cazado y corregido: la bienvenida dibujaba una linea
+  vacia y DrawTextW con bufer vacio revienta en USER32 (0xc0000005).
+  draw_text ahora retorna ante texto vacio.
+- Progreso real: el instalador reporta (porcentaje, etiqueta) por paso
+  (snapshot/plan 20 %, activacion 40 %, copias, tareas, Inicio, cierre)
+  y el asistente pinta barra redondeada con el porcentaje y el registro
+  de pasos en vivo. Nada de puntos animados inventados.
+- Tras instalar con exito y solo si hay bateria detectada, el asistente
+  pasa a «Para terminar: 2 ajustes en Windows» con la captura real de
+  Energia y bateria (bmp incrustado), los 2 cambios senalados y el boton
+  «Listo, lo hice» hacia el resumen. Sin bateria, directo al resumen.
+  Tocar la captura abre la guia completa (PDF en la carpeta guia).
+- El instalador ya no abre la guia solo: queda en Archivos de programa\
+  Aura\guia (GUIA-WINDOWS.pdf generado por scripts/make-guia-pdf.py desde
+  el Markdown, mas las capturas) y el aviso de ruta se imprime en consola
+  y diario. El exe unico lo incrustra todo (build.rs desde el staging).
+- Sin perfiles manuales: la adaptacion es por demanda (senales reales),
+  no por etiquetas Juego/Desarrollo.

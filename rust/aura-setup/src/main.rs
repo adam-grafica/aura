@@ -25,10 +25,11 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BITMAP, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-    DrawTextW, Ellipse, EndPaint, FillRect, GetObjectW, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN,
-    LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY, SelectObject,
-    SetBkMode, SetTextColor, StretchBlt, TRANSPARENT, UpdateWindow,
+    DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, FrameRect, GetObjectW, HBITMAP, HBRUSH,
+    HDC, HFONT, HGDIOBJ, HPEN, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, StretchBlt, TRANSPARENT,
+    UpdateWindow,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
@@ -72,11 +73,12 @@ const FG: COLORREF = rgb(0xEC, 0xED, 0xEF);
 const MUTED: COLORREF = rgb(0xA8, 0xAD, 0xB5);
 const ACCENT: COLORREF = rgb(0x6A, 0xA9, 0xFF);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Welcome,
     Components,
     Progress,
+    ConfigWindows,
     Finish,
 }
 
@@ -87,7 +89,6 @@ struct Toggles {
     plan: bool,
     network: bool,
     battery: bool,
-    guide: bool,
 }
 
 #[derive(Clone)]
@@ -106,9 +107,9 @@ struct WizardState {
     toggles: Toggles,
     detected: Detected,
     done_code: Option<i32>,
-    tick: u64,
     payload_root: Option<PathBuf>,
     source_exe: Option<PathBuf>,
+    progress: aura_probe::install::ProgressLog,
 }
 
 static PAYLOAD_DAEMON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload-Aura.exe"));
@@ -119,9 +120,12 @@ static GUIA_MD: &str = include_str!(concat!(env!("OUT_DIR"), "/GUIA-WINDOWS.md")
 static GUIA_PNG_ENERGIA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/energia-bateria.png"));
 static GUIA_PNG_RECOMENDACIONES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/recomendaciones.png"));
+static GUIA_PDF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/GUIA-WINDOWS.pdf"));
+static GUIA_BMP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/energia-bateria.bmp"));
 
 static STATE: OnceLock<Arc<Mutex<WizardState>>> = OnceLock::new();
 static BITMAP_WIZARD: OnceLock<usize> = OnceLock::new();
+static GUIA_BITMAP: OnceLock<usize> = OnceLock::new();
 
 fn state() -> Arc<Mutex<WizardState>> {
     STATE.get().expect("estado del asistente").clone()
@@ -498,16 +502,14 @@ enum Component {
     Plan,
     Network,
     Battery,
-    Guide,
 }
 
-const COMPONENTS: [Component; 6] = [
+const COMPONENTS: [Component; 5] = [
     Component::Agent,
     Component::Panel,
     Component::Plan,
     Component::Network,
     Component::Battery,
-    Component::Guide,
 ];
 
 fn component_row(layout: &Layout, dpi: u32, index: usize) -> RECT {
@@ -517,6 +519,85 @@ fn component_row(layout: &Layout, dpi: u32, index: usize) -> RECT {
         top,
         right: layout.content.right,
         bottom: top + layout.row_h - scale(4, dpi),
+    }
+}
+
+/// Pagina tras instalar: con bateria se muestra la configuracion de
+/// Windows guiada; sin bateria (o si fallo) se va directo al resumen.
+fn page_after_install(code: i32, has_battery: bool) -> Page {
+    if code == 0 && has_battery {
+        Page::ConfigWindows
+    } else {
+        Page::Finish
+    }
+}
+
+/// Rectangulo de la captura de Windows en la pagina de configuracion.
+fn screenshot_rect(layout: &Layout, dpi: u32) -> RECT {
+    let top = layout.content.top + scale(150, dpi);
+    let avail_w = layout.content.right - layout.content.left;
+    let avail_bottom = layout.next.top - scale(16, dpi);
+    let avail_h = (avail_bottom - top).max(scale(40, dpi));
+    let mut w = avail_w;
+    let mut h = w * 456 / 720;
+    if h > avail_h {
+        h = avail_h;
+        w = h * 720 / 456;
+    }
+    let x = layout.content.left + (avail_w - w) / 2;
+    RECT {
+        left: x,
+        top,
+        right: x + w,
+        bottom: top + h,
+    }
+}
+
+fn guide_pdf_path() -> PathBuf {
+    let installed = default_prefix().join("guia").join("GUIA-WINDOWS.pdf");
+    if installed.is_file() {
+        return installed;
+    }
+    let shared = state();
+    if let Ok(guard) = shared.lock() {
+        if let Some(root) = &guard.payload_root {
+            return root.join("guia").join("GUIA-WINDOWS.pdf");
+        }
+    }
+    installed
+}
+
+fn load_guiabmp() -> Option<HBITMAP> {
+    let bits = GUIA_BITMAP.get().copied().unwrap_or(0);
+    if bits == 0 {
+        None
+    } else {
+        Some(HBITMAP(bits as *mut core::ffi::c_void))
+    }
+}
+
+fn load_bitmap_file(path: &Path) -> usize {
+    if !path.is_file() {
+        return 0;
+    }
+    use std::os::windows::ffi::OsStrExt;
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    match unsafe {
+        LoadImageW(
+            None,
+            PCWSTR(wide_path.as_ptr()),
+            IMAGE_BITMAP,
+            0,
+            0,
+            LR_LOADFROMFILE,
+        )
+    } {
+        Ok(handle) => handle.0 as usize,
+        Err(_) => 0,
     }
 }
 
@@ -536,7 +617,6 @@ fn toggle_enabled(toggles: &Toggles, component: Component, has_battery: bool) ->
         Component::Panel => toggles.panel,
         Component::Plan => toggles.plan,
         Component::Network => toggles.network,
-        Component::Guide => toggles.guide,
     }
 }
 
@@ -551,7 +631,6 @@ fn toggle_flip(toggles: &mut Toggles, component: Component, has_battery: bool) {
                 toggles.battery = !toggles.battery;
             }
         }
-        Component::Guide => toggles.guide = !toggles.guide,
     }
 }
 
@@ -810,7 +889,7 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                     DT_LEFT,
                 )
             };
-            let rows: [(&str, &str, Component); 6] = [
+            let rows: [(&str, &str, Component); 5] = [
                 (
                     "Agente Aura",
                     "Daemon siempre activo: fluidez automatica y vigilante.",
@@ -835,11 +914,6 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                     "Modulo de bateria",
                     "Brillo DC reducido y perfil Eco con salida por demanda.",
                     Component::Battery,
-                ),
-                (
-                    "Guia de Windows al terminar",
-                    "Capturas reales: los 2 ajustes que quedan a tu cargo.",
-                    Component::Guide,
                 ),
             ];
             for (i, (label, desc, component)) in rows.iter().enumerate() {
@@ -910,44 +984,188 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                 right: cx + cw,
                 bottom: layout.content.top + scale(34, dpi),
             };
-            let dots = ".".repeat((snapshot.tick % 4) as usize);
             unsafe {
                 draw_text(
                     memdc,
-                    &format!("Instalando Aura{dots}"),
+                    "Instalando Aura",
                     title,
                     assets.font_title(),
                     FG,
                     DT_LEFT,
                 )
             };
-            let steps = [
-                "Copiando el programa y el panel...",
-                "Creando el plan de energia y la capa de red...",
-                "Activando tareas, bandeja y vigilante...",
-            ];
-            let active = (snapshot.tick / 2 % 3) as usize;
-            for (i, step) in steps.iter().enumerate() {
+            let pct = snapshot.progress.last().map(|(p, _)| *p).unwrap_or(0);
+            let bar = RECT {
+                left: cx,
+                top: title.bottom + scale(22, dpi),
+                right: cx + cw,
+                bottom: title.bottom + scale(46, dpi),
+            };
+            let old_brush = unsafe { SelectObject(memdc, HGDIOBJ(assets.brush_bg().0)) };
+            let old_pen = unsafe { SelectObject(memdc, HGDIOBJ(assets.pen_line().0)) };
+            let _ = unsafe {
+                RoundRect(
+                    memdc,
+                    bar.left,
+                    bar.top,
+                    bar.right,
+                    bar.bottom,
+                    scale(12, dpi),
+                    scale(12, dpi),
+                )
+            };
+            let _ = unsafe { SelectObject(memdc, old_brush) };
+            let _ = unsafe { SelectObject(memdc, old_pen) };
+            if pct > 0 {
+                let fill_w = (bar.right - bar.left - scale(4, dpi)) * pct as i32 / 100;
+                if fill_w > 0 {
+                    let fill = RECT {
+                        left: bar.left + scale(2, dpi),
+                        top: bar.top + scale(2, dpi),
+                        right: bar.left + scale(2, dpi) + fill_w,
+                        bottom: bar.bottom - scale(2, dpi),
+                    };
+                    let _ = unsafe { FillRect(memdc, &fill, assets.brush_accent()) };
+                }
+            }
+            let pct_rect = RECT {
+                left: bar.left,
+                top: bar.top - scale(24, dpi),
+                right: bar.right,
+                bottom: bar.top,
+            };
+            unsafe {
+                draw_text(
+                    memdc,
+                    &format!("{pct} %"),
+                    pct_rect,
+                    assets.font_body(),
+                    MUTED,
+                    DT_RIGHT,
+                )
+            };
+            let mut y = bar.bottom + scale(16, dpi);
+            let start = snapshot.progress.len().saturating_sub(6);
+            for (p, label) in &snapshot.progress[start..] {
                 let rect = RECT {
                     left: cx,
-                    top: title.bottom + scale(16, dpi) + i as i32 * scale(28, dpi),
+                    top: y,
                     right: cx + cw,
-                    bottom: title.bottom + scale(16, dpi) + (i as i32 + 1) * scale(28, dpi),
+                    bottom: y + scale(22, dpi),
                 };
-                let color = if i == active { FG } else { MUTED };
-                unsafe { draw_text(memdc, step, rect, assets.font_body(), color, DT_LEFT) };
+                let text = format!("[{p}%] {label}");
+                let color = if *p == pct { FG } else { MUTED };
+                unsafe { draw_text(memdc, &text, rect, assets.font_small(), color, DT_LEFT) };
+                y = rect.bottom;
             }
             let note = RECT {
                 left: cx,
-                top: title.bottom + scale(120, dpi),
+                top: y + scale(10, dpi),
                 right: cx + cw,
-                bottom: title.bottom + scale(140, dpi),
+                bottom: y + scale(30, dpi),
             };
             unsafe {
                 draw_text(
                     memdc,
                     "Windows puede pedirte permiso de administrador.",
                     note,
+                    assets.font_small(),
+                    MUTED,
+                    DT_LEFT,
+                )
+            };
+        }
+        Page::ConfigWindows => {
+            let title = RECT {
+                left: cx,
+                top: layout.content.top,
+                right: cx + cw,
+                bottom: layout.content.top + scale(34, dpi),
+            };
+            unsafe {
+                draw_text(
+                    memdc,
+                    "Para terminar: 2 ajustes en Windows",
+                    title,
+                    assets.font_title(),
+                    FG,
+                    DT_LEFT,
+                )
+            };
+            let bullets = [
+                "1. En «Ahorro de energía» (abajo en la captura) elige Nunca.",
+                "2. En «Modo de energía con batería» elige Equilibrado.",
+                "Haz los cambios en Configuración de Windows y vuelve aquí.",
+            ];
+            draw_lines(
+                memdc,
+                bullets.as_ref(),
+                cx,
+                title.bottom + scale(10, dpi),
+                cw,
+                assets.font_body(),
+                FG,
+                scale(26, dpi),
+            );
+            let shot = screenshot_rect(&layout, dpi);
+            if let Some(bmp) = load_guiabmp() {
+                let srcdc = unsafe { CreateCompatibleDC(Some(memdc)) };
+                let old_bmp = unsafe { SelectObject(srcdc, HGDIOBJ(bmp.0)) };
+                let mut info = BITMAP::default();
+                let got = unsafe {
+                    GetObjectW(
+                        HGDIOBJ(bmp.0),
+                        u32::try_from(std::mem::size_of::<BITMAP>()).unwrap_or(0) as i32,
+                        Some((&raw mut info).cast()),
+                    )
+                };
+                let (sw, sh) = if got > 0 && info.bmWidth > 0 {
+                    (info.bmWidth, info.bmHeight)
+                } else {
+                    (720, 456)
+                };
+                let _ = unsafe {
+                    StretchBlt(
+                        memdc,
+                        shot.left,
+                        shot.top,
+                        shot.right - shot.left,
+                        shot.bottom - shot.top,
+                        Some(srcdc),
+                        0,
+                        0,
+                        sw,
+                        sh,
+                        SRCCOPY,
+                    )
+                };
+                let _ = unsafe { SelectObject(srcdc, old_bmp) };
+                let _ = unsafe { DeleteDC(srcdc) };
+                let _ = unsafe { FrameRect(memdc, &shot, assets.brush_accent()) };
+            } else {
+                let _ = unsafe { FillRect(memdc, &shot, assets.brush_card()) };
+                unsafe {
+                    draw_text(
+                        memdc,
+                        "Configuracion > Energia y bateria",
+                        shot,
+                        assets.font_body(),
+                        MUTED,
+                        DT_CENTER,
+                    )
+                };
+            }
+            let hint = RECT {
+                left: cx,
+                top: shot.bottom + scale(10, dpi),
+                right: cx + cw,
+                bottom: shot.bottom + scale(30, dpi),
+            };
+            unsafe {
+                draw_text(
+                    memdc,
+                    "Toca la captura para abrir la guia completa (PDF).",
+                    hint,
                     assets.font_small(),
                     MUTED,
                     DT_LEFT,
@@ -1102,6 +1320,10 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
             unsafe { draw_button(memdc, &layout.next, "Instalar", true, &assets, dpi) };
         }
         Page::Progress => {}
+        Page::ConfigWindows => {
+            unsafe { draw_button(memdc, &layout.next, "Listo, lo hice", true, &assets, dpi) };
+            unsafe { draw_button(memdc, &layout.cancel, "Cerrar", false, &assets, dpi) };
+        }
         Page::Finish => {
             if snapshot.done_code == Some(0) {
                 unsafe { draw_button(memdc, &layout.next, "Ver la guia", true, &assets, dpi) };
@@ -1122,7 +1344,7 @@ struct SnapshotParts {
     toggles: Toggles,
     detected: Detected,
     done_code: Option<i32>,
-    tick: u64,
+    progress: Vec<(u8, String)>,
 }
 
 impl WizardState {
@@ -1140,7 +1362,7 @@ impl WizardState {
                 battery_line: self.detected.battery_line.clone(),
             },
             done_code: self.done_code,
-            tick: self.tick,
+            progress: self.progress.lock().map(|g| g.clone()).unwrap_or_default(),
         }
     }
 }
@@ -1261,9 +1483,6 @@ fn start_install(hwnd: HWND) {
         if !toggles.battery {
             flags.push("--skip-battery");
         }
-        if !toggles.guide {
-            flags.push("--no-guide");
-        }
         if relaunch_elevated(&flags) {
             // La copia elevada continua sola; esta ventana se cierra.
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -1284,6 +1503,14 @@ fn start_install(hwnd: HWND) {
         let guard = shared.lock().expect("estado del asistente");
         (guard.payload_root.clone(), guard.source_exe.clone())
     };
+    let progress: aura_probe::install::ProgressLog =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let shared = state();
+        if let Ok(mut guard) = shared.lock() {
+            guard.progress = progress.clone();
+        }
+    }
     std::thread::spawn(move || {
         let mut raw_args: Vec<String> = vec!["install".to_string()];
         if !toggles.agent {
@@ -1301,9 +1528,6 @@ fn start_install(hwnd: HWND) {
         if !toggles.battery {
             raw_args.push("--skip-battery".to_string());
         }
-        if !toggles.guide {
-            raw_args.push("--no-guide".to_string());
-        }
         let options = InstallOptions {
             prefix: default_prefix(),
             data_dir: product_data_dir(),
@@ -1313,6 +1537,7 @@ fn start_install(hwnd: HWND) {
                     .and_then(|p| p.parent().map(Path::to_path_buf))
             }),
             source_exe: source_exe_opt.clone(),
+            progress: Some(progress.clone()),
             dry_run: false,
             skip_tasks: !toggles.agent,
             skip_run: !toggles.panel,
@@ -1320,7 +1545,6 @@ fn start_install(hwnd: HWND) {
             skip_network: !toggles.network,
             skip_battery: !toggles.battery,
             skip_start: false,
-            open_guide: toggles.guide,
             elevated: true,
         };
         let code = run_install(&options, &raw_args);
@@ -1328,7 +1552,6 @@ fn start_install(hwnd: HWND) {
             let shared = state();
             let mut guard = shared.lock().expect("estado del asistente");
             guard.done_code = Some(code);
-            guard.page = Page::Finish;
         }
         let target = HWND(hwnd_bits as *mut core::ffi::c_void);
         let _ = unsafe { PostMessageW(Some(target), UPDATE_MSG, WPARAM(0), LPARAM(0)) };
@@ -1377,9 +1600,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ERASEBKGND => LRESULT(1),
         WM_TIMER => {
             let mut advance = false;
-            if let Ok(mut guard) = state().lock() {
+            if let Ok(guard) = state().lock() {
                 if guard.page == Page::Progress {
-                    guard.tick += 1;
                     advance = true;
                 }
             }
@@ -1392,7 +1614,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut finish = false;
             if let Ok(mut guard) = state().lock() {
                 if guard.done_code.is_some() {
-                    guard.page = Page::Finish;
+                    guard.page = page_after_install(
+                        guard.done_code.unwrap_or(-1),
+                        guard.detected.has_battery,
+                    );
                     finish = true;
                 }
             }
@@ -1445,6 +1670,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             invalidate(hwnd);
                         }
                     }
+                    Page::ConfigWindows => {
+                        if rect_contains(&layout.next, x, y) {
+                            if let Ok(mut guard) = state().lock() {
+                                guard.page = Page::Finish;
+                            }
+                            invalidate(hwnd);
+                        } else if rect_contains(&layout.cancel, x, y) {
+                            let _ = unsafe { DestroyWindow(hwnd) };
+                        } else if rect_contains(&screenshot_rect(&layout, dpi), x, y) {
+                            open_external(&guide_pdf_path().display().to_string());
+                        }
+                    }
                     Page::Finish => {
                         if snapshot.done_code == Some(0) && rect_contains(&layout.next, x, y) {
                             let guide = default_prefix().join("guia").join("GUIA-WINDOWS.md");
@@ -1484,6 +1721,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 Page::Finish => {
                     if code == u32::from(VK_RETURN.0) || code == 0x1B {
+                        let _ = unsafe { DestroyWindow(hwnd) };
+                    }
+                }
+                Page::ConfigWindows => {
+                    if code == u32::from(VK_RETURN.0) {
+                        if let Ok(mut guard) = state().lock() {
+                            guard.page = Page::Finish;
+                        }
+                        invalidate(hwnd);
+                    } else if code == 0x1B {
                         let _ = unsafe { DestroyWindow(hwnd) };
                     }
                 }
@@ -1548,6 +1795,8 @@ fn extract_payload() -> Option<PathBuf> {
         guia_dir.join("recomendaciones.png"),
         GUIA_PNG_RECOMENDACIONES,
     );
+    let _ = std::fs::write(guia_dir.join("GUIA-WINDOWS.pdf"), GUIA_PDF);
+    let _ = std::fs::write(guia_dir.join("energia-bateria.bmp"), GUIA_BMP);
     Some(dir)
 }
 
@@ -1598,7 +1847,6 @@ fn main() {
         plan: !has("--skip-plan"),
         network: !has("--skip-network"),
         battery: has_battery_default(&detected) && !has("--skip-battery"),
-        guide: !has("--no-guide"),
     };
     let extracted = extract_payload();
     let wizard = WizardState {
@@ -1606,12 +1854,15 @@ fn main() {
         toggles,
         detected,
         done_code: None,
-        tick: 0,
         payload_root: extracted.clone(),
         source_exe: extracted.as_ref().map(|d| d.join("Aura.exe")),
+        progress: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
     };
     let _ = STATE.set(Arc::new(Mutex::new(wizard)));
     let _ = BITMAP_WIZARD.set(load_wizard_bitmap_value(extracted.as_deref()));
+    let _ = GUIA_BITMAP.set(extracted.as_ref().map_or(0, |d| {
+        load_bitmap_file(&d.join("guia").join("energia-bateria.bmp"))
+    }));
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1700,7 +1951,8 @@ fn has_battery_default(detected: &Detected) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Component, Layout, Toggles, battery_present, button_rects, component_row, hit_component,
+        Component, Layout, Page, Toggles, battery_present, button_rects, component_row,
+        compute_layout, hit_component, page_after_install, screenshot_rect,
     };
     use aura_probe::corpus::Mode;
 
@@ -1718,6 +1970,22 @@ mod tests {
         assert!(next.right <= cancel.left);
         assert!(cancel.right < 680);
         assert!(cancel.bottom <= 500 - 20);
+    }
+
+    #[test]
+    fn page_after_install_depends_on_battery() {
+        assert_eq!(page_after_install(0, true), Page::ConfigWindows);
+        assert_eq!(page_after_install(0, false), Page::Finish);
+        assert_eq!(page_after_install(1, true), Page::Finish);
+    }
+
+    #[test]
+    fn screenshot_rect_fits_content() {
+        let layout = compute_layout(680, 500, 96, Page::Welcome);
+        let rect = screenshot_rect(&layout, 96);
+        assert!(rect.right > rect.left && rect.bottom > rect.top);
+        assert!(rect.left >= layout.content.left);
+        assert!(rect.bottom <= layout.next.top);
     }
 
     #[test]
@@ -1756,7 +2024,6 @@ mod tests {
             plan: true,
             network: true,
             battery: true,
-            guide: true,
         };
         super::toggle_flip(&mut toggles, Component::Battery, false);
         assert!(toggles.battery);

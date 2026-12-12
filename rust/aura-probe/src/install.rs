@@ -72,6 +72,9 @@ mod ids {
     pub const BATTERY_ACTION_CRITICAL: &str = "637ea02f-bbcb-4015-8e2c-a1c7b9c0b546";
 }
 
+/// Registro de progreso compartido (porcentaje + etiqueta por paso).
+pub type ProgressLog = std::sync::Arc<std::sync::Mutex<Vec<(u8, String)>>>;
+
 /// Opciones de instalacion.
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)]
@@ -96,11 +99,11 @@ pub struct InstallOptions {
     pub skip_network: bool,
     /// No escribir los valores DC (bateria) del plan; solo AC.
     pub skip_battery: bool,
-    /// Abrir la guia de Windows al terminar una instalacion real.
-    pub open_guide: bool,
     /// Ejecutable del daemon de origen si no es el proceso actual (el
     /// asistente autocontenido lo extrae de su payload incrustado).
     pub source_exe: Option<PathBuf>,
+    /// Registro de progreso (porcentaje + etiqueta por paso) para asistentes.
+    pub progress: Option<ProgressLog>,
     /// Marca interna: este proceso ya es la copia relanzada con UAC.
     pub elevated: bool,
 }
@@ -696,6 +699,15 @@ fn same_path(a: &Path, b: &Path) -> bool {
         .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
+fn report(options: &InstallOptions, percent: u8, label: &str) {
+    if let Some(log) = &options.progress {
+        if let Ok(mut entries) = log.lock() {
+            entries.push((percent, label.to_string()));
+        }
+    }
+    println!("[{percent}%] {label}");
+}
+
 fn journal_new(data_dir: &Path) -> Journal {
     Journal::new(data_dir.join("logs"), false)
 }
@@ -902,7 +914,9 @@ fn install_steps(
     payload_root: &Path,
     target_exe: &Path,
 ) -> Result<(), String> {
+    report(options, 5, "Preparando tu equipo (snapshot y plan)");
     let (stored, aura_plan, created_scheme) = prepare_snapshot(options, journal)?;
+    report(options, 20, "Snapshot guardado y plan listo");
     ctx.created_scheme = created_scheme;
     ctx.original_scheme = parse_scheme(&stored.original_scheme);
     {
@@ -921,6 +935,7 @@ fn install_steps(
         apply_static_values(&plan, journal, !options.skip_network, !options.skip_battery)?;
         activate_plan(&plan)?;
         ctx.activated_plan = true;
+        report(options, 40, "Plan de energia Aura activo");
     }
 
     fs::create_dir_all(ctx.prefix.join("panel"))
@@ -937,15 +952,18 @@ fn install_steps(
                 .map_err(|e| format!("no se pudo respaldar el Aura.exe actual: {e}"))?;
             ctx.daemon_backup = Some(backup);
         }
+        report(options, 50, "Copiando Aura.exe (daemon)");
         copy_with_retry(source_exe, target_exe)?;
         ctx.files_copied = true;
     }
+    report(options, 62, "Copiando el panel en bandeja");
     terminate_processes_for_path(&ctx.prefix.join("panel").join("Aura.Panel.exe"));
     copy_with_retry(
         panel_source,
         &ctx.prefix.join("panel").join("Aura.Panel.exe"),
     )?;
     ctx.files_copied = true;
+    report(options, 70, "Copiando icono y guia de Windows");
     let icon_source = payload_root.join("aura.ico");
     if icon_source.is_file() {
         let _ = fs::copy(&icon_source, ctx.prefix.join("panel").join("aura.ico"));
@@ -977,12 +995,14 @@ fn install_steps(
         fs::write(&vbs_target, vbs_content())
     }
     .map_err(|e| format!("no se pudo escribir el VBS oculto: {e}"))?;
+    report(options, 78, "Lanzador oculto listo");
 
     if !options.skip_tasks {
         let sid = current_user_sid();
         create_task(TASK_AGENT, &agent_task_xml(&ctx.prefix, &sid))?;
         ctx.task_created = true;
         create_task(TASK_ENSURE, &ensure_task_xml(&ctx.prefix, &sid))?;
+        report(options, 88, "Tareas de inicio creadas");
     }
 
     if !options.skip_run {
@@ -1003,6 +1023,7 @@ fn install_steps(
             "reg add Run",
         )?;
         ctx.run_set = true;
+        report(options, 93, "Panel registrado en Inicio");
     }
 
     let under_program_files =
@@ -1054,6 +1075,11 @@ fn install_steps(
         ctx.uninst_key_set = true;
     }
 
+    report(
+        options,
+        if options.skip_start { 97 } else { 94 },
+        "Comprobaciones finales",
+    );
     if !options.skip_start {
         start_installed(options, journal, target_exe)?;
     }
@@ -1077,43 +1103,12 @@ fn install_steps(
     println!(
         "Recomendacion: en Configuracion de Windows deja el modo de energia en Equilibrado (bateria) y el Ahorro de bateria en Nunca; Aura ya gobierna el ahorro y la fluidez."
     );
-    println!("Guia completa: docs/GUIA-WINDOWS.md dentro del repositorio (o LEEME.txt del ZIP).");
-    if options.open_guide && !options.skip_tasks {
-        open_guide(&ctx.prefix);
-    }
-    Ok(())
-}
-
-/// Abre la guia de Windows con capturas reales al terminar de instalar, en
-/// la sesion del usuario, para que el ajuste de 2 clics quede visto.
-/// Best-effort: si no se puede abrir, la ruta queda impresa en consola.
-fn open_guide(prefix: &Path) {
-    let guide = prefix.join("guia").join("GUIA-WINDOWS.md");
-    if !guide.is_file() {
-        return;
-    }
     println!(
-        "Abriendo la guia de ajustes de Windows: {}",
-        guide.display()
+        "Tu guia de Windows quedo en {}\\guia\\GUIA-WINDOWS.pdf",
+        ctx.prefix.display()
     );
-    let file_w = wide(&guide.to_string_lossy());
-    let verb_w = wide("open");
-    let dir_w = wide(&prefix.display().to_string());
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
-        fMask: SEE_MASK_NOCLOSEPROCESS,
-        hwnd: HWND::default(),
-        lpVerb: PCWSTR(verb_w.as_ptr()),
-        lpFile: PCWSTR(file_w.as_ptr()),
-        lpParameters: PCWSTR::null(),
-        lpDirectory: PCWSTR(dir_w.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        hInstApp: HINSTANCE::default(),
-        ..Default::default()
-    };
-    if unsafe { ShellExecuteExW(&mut info) }.is_ok() && !info.hProcess.0.is_null() {
-        let _ = unsafe { CloseHandle(info.hProcess) };
-    }
+    report(options, 100, "Listo");
+    Ok(())
 }
 
 fn start_installed(
@@ -1428,6 +1423,36 @@ mod tests {
         assert!(super::overlay_is_eco(Some(eco)));
         assert!(!super::overlay_is_eco(None));
         assert!(!super::overlay_is_eco(Some(windows::core::GUID::default())));
+    }
+
+    fn minimal_options() -> super::InstallOptions {
+        super::InstallOptions {
+            prefix: std::path::PathBuf::from("C:\\Program Files\\Aura"),
+            data_dir: std::path::PathBuf::from("C:\\ProgramData\\Aura"),
+            payload_root: None,
+            dry_run: true,
+            skip_tasks: true,
+            skip_run: true,
+            skip_plan: true,
+            skip_network: true,
+            skip_battery: true,
+            skip_start: true,
+            elevated: true,
+            source_exe: None,
+            progress: None,
+        }
+    }
+
+    #[test]
+    fn report_records_percent_and_label() {
+        let mut options = minimal_options();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        options.progress = Some(log.clone());
+        super::report(&options, 42, "Copiando el panel");
+        let entries = log.lock().expect("log");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, 42);
+        assert_eq!(entries[0].1, "Copiando el panel");
     }
 
     #[test]
