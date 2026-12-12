@@ -375,6 +375,7 @@ fn install(args: &[String]) -> i32 {
         skip_network: has_flag(args, "--skip-network"),
         skip_battery: has_flag(args, "--skip-battery"),
         open_guide: !has_flag(args, "--no-guide"),
+        source_exe: None,
         elevated: has_flag(args, "--elevated"),
     };
     aura_probe::install::run_install(&options, args)
