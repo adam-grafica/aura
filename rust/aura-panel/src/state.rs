@@ -45,6 +45,8 @@ pub enum Screen {
     Bateria,
     /// Fluidez y presion del sistema.
     Fluidez,
+    /// Version, actualizaciones y parametros del usuario.
+    Ajustes,
 }
 
 impl Screen {
@@ -54,7 +56,8 @@ impl Screen {
         match self {
             Self::Estado => Self::Bateria,
             Self::Bateria => Self::Fluidez,
-            Self::Fluidez => Self::Estado,
+            Self::Fluidez => Self::Ajustes,
+            Self::Ajustes => Self::Estado,
         }
     }
 
@@ -62,9 +65,10 @@ impl Screen {
     #[must_use]
     pub fn prev(self) -> Self {
         match self {
-            Self::Estado => Self::Fluidez,
-            Self::Bateria => Self::Estado,
+            Self::Estado => Self::Ajustes,
+            Self::Ajustes => Self::Fluidez,
             Self::Fluidez => Self::Bateria,
+            Self::Bateria => Self::Estado,
         }
     }
 
@@ -75,13 +79,14 @@ impl Screen {
             Self::Estado => "Estado",
             Self::Bateria => "Batería",
             Self::Fluidez => "Fluidez",
+            Self::Ajustes => "Ajustes",
         }
     }
 
-    /// Las tres pantallas en orden, para dibujar las pestanas.
+    /// Las cuatro pantallas en orden, para dibujar las pestanas.
     #[must_use]
-    pub fn all() -> [Self; 3] {
-        [Self::Estado, Self::Bateria, Self::Fluidez]
+    pub fn all() -> [Self; 4] {
+        [Self::Estado, Self::Bateria, Self::Fluidez, Self::Ajustes]
     }
 }
 
@@ -108,6 +113,14 @@ pub struct PanelModel {
     pub discharge_ema_mw: Option<f64>,
     /// Actualizacion disponible detectada (aviso en el pie del panel).
     pub update: Option<UpdateInfo>,
+    /// Hay una busqueda de actualizaciones en curso.
+    pub update_checking: bool,
+    /// Ya se completo al menos una busqueda (para decir «al dia»).
+    pub update_checked: bool,
+    /// Error legible de la ultima busqueda, si fallo.
+    pub update_error: Option<String>,
+    /// Parametros efectivos leidos de config.json para la pantalla Ajustes.
+    pub config_lines: Vec<(String, String)>,
 }
 
 impl Default for PanelModel {
@@ -123,6 +136,10 @@ impl Default for PanelModel {
             battery_history: VecDeque::new(),
             discharge_ema_mw: None,
             update: None,
+            update_checking: false,
+            update_checked: false,
+            update_error: None,
+            config_lines: Vec::new(),
         }
     }
 }
@@ -555,10 +572,99 @@ fn thermal_label(status: &Status) -> String {
     }
 }
 
+/// Lineas de la pantalla Ajustes: version, actualizaciones y parametros.
+#[must_use]
+pub fn settings_lines(model: &PanelModel) -> Vec<(String, String)> {
+    let version = format!("Aura {}", aura_probe::install::PRODUCT_VERSION);
+    let mut lines = vec![
+        ("Version instalada".to_string(), version),
+        ("Actualizaciones".to_string(), update_status_text(model)),
+        ("Canal".to_string(), "GitHub Releases".to_string()),
+    ];
+    if model.config_lines.is_empty() {
+        lines.push(("Parametros".to_string(), "config.json no leido".to_string()));
+    } else {
+        lines.extend(model.config_lines.iter().cloned());
+    }
+    lines
+}
+
+/// Lee config.json (mismo archivo que usa el daemon) a las lineas visibles.
+pub fn refresh_config_lines(model: &mut PanelModel) {
+    let data_dir = aura_probe::daemon::default_data_dir();
+    let cfg = aura_probe::daemon::config_store::load(&data_dir);
+    let boost = match cfg.foreground_boost.as_str() {
+        "off" => "Desactivado",
+        "high" => "Alto",
+        _ => "Por encima de lo normal",
+    };
+    model.config_lines = vec![
+        (
+            "Brillo CA / bateria".to_string(),
+            format!("{} % / {} %", cfg.ac_brightness, cfg.dc_brightness),
+        ),
+        (
+            "EcoQoS de fondo".to_string(),
+            if cfg.enable_eco_qos {
+                "Activado"
+            } else {
+                "Desactivado"
+            }
+            .to_string(),
+        ),
+        (
+            "Eco bajo bateria".to_string(),
+            format!("{} %", cfg.battery_eco_percent),
+        ),
+        (
+            "Critico (hibernar)".to_string(),
+            format!("{} %", cfg.battery_critical_percent),
+        ),
+        ("Impulso primer plano".to_string(), boost.to_string()),
+        (
+            "Reposo tras".to_string(),
+            format!("{} s", cfg.idle_dim_after_ms / 1000),
+        ),
+    ];
+}
+
+/// Ruta de config.json; si falta, crea el predeterminado (sin sobrescribir).
+#[must_use]
+pub fn ensure_config_file() -> std::path::PathBuf {
+    let data_dir = aura_probe::daemon::default_data_dir();
+    let path = aura_probe::daemon::config_store::config_path(&data_dir);
+    if !path.is_file() {
+        let cfg = aura_probe::corpus::Config::default();
+        let text = format!(
+            "{{\"acBrightness\":{},\"dcBrightness\":{},\"enableEcoQos\":{},\"foregroundBoost\":\"{}\",\"batteryEcoPercent\":{},\"batteryCriticalPercent\":{}}}",
+            cfg.ac_brightness,
+            cfg.dc_brightness,
+            cfg.enable_eco_qos,
+            cfg.foreground_boost,
+            cfg.battery_eco_percent,
+            cfg.battery_critical_percent
+        );
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, text);
+    }
+    path
+}
+
+/// Abre config.json en el Bloc de notas para editar los parametros.
+pub fn open_config_in_notepad() {
+    let path = ensure_config_file();
+    let _ = std::process::Command::new("notepad.exe").arg(&path).spawn();
+}
+
 /// Filas etiqueta/valor de la pantalla visible. Puro y probado: la ventana
 /// solo pinta lo que esto devuelve (con la cabecera de header_texts siempre).
 #[must_use]
 pub fn screen_lines(model: &PanelModel) -> Vec<(String, String)> {
+    if model.screen == Screen::Ajustes {
+        return settings_lines(model);
+    }
     let Some(status) = &model.status else {
         let mut lines = vec![(
             "Conexión".to_string(),
@@ -571,6 +677,7 @@ pub fn screen_lines(model: &PanelModel) -> Vec<(String, String)> {
     };
     let charging = matches!(status.source, Source::Ac);
     match model.screen {
+        Screen::Ajustes => settings_lines(model),
         Screen::Estado => vec![
             ("Perfil".into(), profile_label(status.profile).to_string()),
             (
@@ -826,6 +933,11 @@ fn http_get(url: &str) -> Option<String> {
     }
 }
 
+/// Manifiesto latest.json publicado en GitHub Releases (estrategia estandar:
+/// cada release lleva el exe y este manifiesto; el panel lo consulta).
+pub const DEFAULT_UPDATE_URL: &str =
+    "https://github.com/adam-grafica/aura/releases/latest/download/latest.json";
+
 /// URL del manifiesto de actualizaciones: variable de entorno en tiempo de
 /// ejecucion o empaquetada en compilacion (AURA_UPDATE_URL). Sin URL, el
 /// chequeo queda inerte y no se hace ninguna llamada de red.
@@ -835,6 +947,46 @@ pub fn update_url() -> Option<String> {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| option_env!("AURA_UPDATE_URL").map(str::to_string))
+        .or_else(|| (!DEFAULT_UPDATE_URL.is_empty()).then_some(DEFAULT_UPDATE_URL.to_string()))
+}
+
+/// Una comprobacion del manifiesto: publica el resultado en el modelo.
+fn check_for_updates(shared: &Shared, notify: &(dyn Fn() + Send)) {
+    {
+        let mut model = shared.lock().expect("modelo del panel");
+        model.update_checking = true;
+    }
+    notify();
+    let outcome = update_url()
+        .and_then(|url| http_get(&url))
+        .map(|text| parse_manifest(&text, aura_probe::install::PRODUCT_VERSION));
+    let got_text = outcome.is_some();
+    let mut changed = true;
+    if let Ok(mut model) = shared.lock() {
+        model.update_checking = false;
+        model.update_checked = true;
+        if let Some(Some(info)) = outcome {
+            let differs = model.update.as_ref() != Some(&info);
+            changed = differs;
+            model.update = Some(info);
+            model.update_error = None;
+        } else if got_text {
+            model.update_error = None;
+        } else {
+            model.update_error = Some("sin respuesta del canal".to_string());
+        }
+    }
+    if changed {
+        notify();
+    }
+}
+
+/// Dispara una comprobacion inmediata (boton en Ajustes).
+pub fn request_update_check(shared: Shared, notify: impl Fn() + Send + 'static) {
+    std::thread::spawn(move || {
+        let notify: &(dyn Fn() + Send) = &notify;
+        check_for_updates(&shared, notify);
+    });
 }
 
 /// Hilo de chequeo de actualizaciones: al arrancar (con 3 s de margen) y
@@ -845,44 +997,51 @@ pub fn run_update_thread(
     notify: impl Fn() + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let notify: &(dyn Fn() + Send) = &notify;
         std::thread::sleep(Duration::from_secs(3));
         loop {
-            if let Some(url) = update_url() {
-                if let Some(text) = http_get(&url) {
-                    if let Some(info) = parse_manifest(&text, aura_probe::install::PRODUCT_VERSION)
-                    {
-                        let changed = {
-                            let mut model = shared.lock().expect("modelo del panel");
-                            let changed = model.update.as_ref() != Some(&info);
-                            if changed {
-                                model.update = Some(info);
-                            }
-                            changed
-                        };
-                        if changed {
-                            notify();
-                        }
-                    }
-                }
-            }
+            check_for_updates(&shared, notify);
             std::thread::sleep(Duration::from_secs(24 * 60 * 60));
         }
     })
 }
 
-/// Texto del pie: el aviso manda sobre el estado de conexion.
+/// Estado legible de la comprobacion de actualizaciones.
+#[must_use]
+pub fn update_status_text(model: &PanelModel) -> String {
+    if let Some(info) = &model.update {
+        return format!("Nueva version {} disponible", info.version);
+    }
+    if model.update_checking {
+        return "Buscando...".to_string();
+    }
+    if !model.update_checked {
+        return "Sin comprobar todavia".to_string();
+    }
+    if model.update_error.is_some() {
+        "No se pudo comprobar".to_string()
+    } else {
+        "Estas al dia".to_string()
+    }
+}
+
+/// Texto del pie: la version siempre visible; el aviso manda si lo hay.
 #[must_use]
 pub fn footer_status_text(model: &PanelModel) -> String {
+    let version = aura_probe::install::PRODUCT_VERSION;
     if let Some(info) = &model.update {
         return format!(
             "Actualizacion {} disponible - clic para descargar",
             info.version
         );
     }
+    if model.update_checking {
+        return format!("Aura v{version} - Buscando actualizaciones");
+    }
     if model.connected {
-        "Daemon conectado".to_string()
+        format!("Aura v{version} - Daemon conectado")
     } else {
-        "Sin conexión con el daemon".to_string()
+        format!("Aura v{version} - Sin conexion con el daemon")
     }
 }
 
@@ -936,7 +1095,7 @@ mod tests {
         ACCENT, BAD, PanelModel, Screen, WARN, estimate_hours, fluidity_label, footer_status_text,
         format_duration, format_hours, header_texts, is_newer, parse_manifest, projected_hours,
         push_battery_sample, push_cpu_history, push_discharge_ema, ring_color, screen_lines,
-        slope_hours, state_file_json, uptime_line, watts,
+        settings_lines, slope_hours, state_file_json, update_status_text, uptime_line, watts,
     };
     use aura_probe::corpus::Mode;
     use aura_probe::daemon::protocol::Status;
@@ -980,6 +1139,10 @@ mod tests {
             battery_history: std::collections::VecDeque::new(),
             discharge_ema_mw: None,
             update: None,
+            update_checking: false,
+            update_checked: false,
+            update_error: None,
+            config_lines: Vec::new(),
         }
     }
 
@@ -1106,9 +1269,11 @@ mod tests {
     #[test]
     fn screen_cycle() {
         assert_eq!(Screen::Estado.next(), Screen::Bateria);
-        assert_eq!(Screen::Fluidez.next(), Screen::Estado);
-        assert_eq!(Screen::Estado.prev(), Screen::Fluidez);
-        assert_eq!(Screen::all().len(), 3);
+        assert_eq!(Screen::Fluidez.next(), Screen::Ajustes);
+        assert_eq!(Screen::Ajustes.next(), Screen::Estado);
+        assert_eq!(Screen::Estado.prev(), Screen::Ajustes);
+        assert_eq!(Screen::Ajustes.prev(), Screen::Fluidez);
+        assert_eq!(Screen::all().len(), 4);
     }
 
     #[test]
@@ -1168,6 +1333,23 @@ mod tests {
     }
 
     #[test]
+    fn settings_lines_show_version_and_update_state() {
+        let mut model = model_with(Screen::Ajustes);
+        let lines = settings_lines(&model);
+        assert!(
+            lines
+                .iter()
+                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.1"))
+        );
+        assert!(update_status_text(&model).contains("Sin comprobar"));
+        model.update_checked = true;
+        assert_eq!(update_status_text(&model), "Estas al dia");
+        model.update_checking = true;
+        assert_eq!(update_status_text(&model), "Buscando...");
+        assert_eq!(Screen::all().len(), 4);
+    }
+
+    #[test]
     fn footer_prefers_update_notice() {
         let mut model = model_with(Screen::Estado);
         model.update = Some(super::UpdateInfo {
@@ -1176,7 +1358,9 @@ mod tests {
         });
         assert!(footer_status_text(&model).contains("0.0.2"));
         model.update = None;
-        assert_eq!(footer_status_text(&model), "Daemon conectado");
+        let texto = footer_status_text(&model);
+        assert!(texto.contains("Aura v0.0.1"), "pie: {texto}");
+        assert!(texto.contains("Daemon conectado"), "pie: {texto}");
     }
 
     #[test]

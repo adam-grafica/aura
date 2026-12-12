@@ -49,6 +49,13 @@ try {
     Copy-Item (Join-Path $root "assets\branding\aura-wizard.bmp") (Join-Path $staging "aura-wizard.bmp") -Force
     Copy-Item (Join-Path $root "docs\GUIA-WINDOWS.md") (Join-Path $staging "guia\GUIA-WINDOWS.md") -Force
     Copy-Item (Join-Path $root "assets\guide\*.png") (Join-Path $staging "guia") -Force
+    Copy-Item (Join-Path $root "assets\guide\*.bmp") (Join-Path $staging "guia") -Force
+    Write-Host "Generando la guia en PDF..."
+    & python (Join-Path $root "scripts\make-guia-pdf.py") --out (Join-Path $staging "guia\GUIA-WINDOWS.pdf")
+    if ($LASTEXITCODE -ne 0) { throw "make-guia-pdf fallo ($LASTEXITCODE)" }
+    $pdfGuia = Get-Item (Join-Path $staging "guia\GUIA-WINDOWS.pdf")
+    if ($pdfGuia.Length -lt 1024) { throw "PDF de la guia vacio o invalido ($($pdfGuia.Length) bytes)" }
+    Write-Host "Guia PDF generada: $($pdfGuia.Length) bytes"
 
     $leeme = @"
 Aura 0.0.1 (Rust) - Windows 11 x64 - Instalador en 1 solo archivo
@@ -59,9 +66,14 @@ INSTALAR (1 solo archivo, sin descomprimir nada)
      red y bateria si es notebook; en una sobremesa el apartado de bateria
      se omite solo). Deja marcados los componentes y pulsa Instalar.
   3. Windows pedira permiso de administrador (UAC): aceptalo.
-  4. Al terminar se abre la guia de Windows con capturas: deja el Ahorro de
-     bateria en Nunca y el modo de energia en bateria en Equilibrado.
-     Aura ya esta en tu bandeja (icono junto al reloj).
+  4. Si tu equipo tiene bateria, el asistente termina con la pantalla de
+     los 2 ajustes: toca una captura y la guia completa se lee dentro del
+     propio asistente (sin navegador). La guia tambien queda guardada en
+     C:\Program Files\Aura\guia (PDF y capturas) para cuando la necesites.
+     Ahorro de bateria en Nunca; modo con bateria en Equilibrado.
+     Aura queda en tu bandeja (icono junto al reloj): abre el panel y mira
+     la pestana Ajustes para ver la version instalada, tus parametros y
+     buscar actualizaciones (canal GitHub Releases).
 
 DESINSTALAR
   "C:\Program Files\Aura\Aura.exe" uninstall

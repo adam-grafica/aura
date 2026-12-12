@@ -44,17 +44,15 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
-use windows::Win32::UI::Shell::{
-    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW, ShellExecuteW,
-};
+use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetClientRect, GetMessageW, IDC_ARROW, IMAGE_BITMAP, KillTimer,
     LR_LOADFROMFILE, LoadCursorW, LoadIconW, LoadImageW, MSG, PostMessageW, PostQuitMessage,
     RegisterClassW, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
     SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_PAINT, WM_TIMER, WNDCLASSW,
-    WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_PAINT, WM_TIMER,
+    WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -79,6 +77,7 @@ enum Page {
     Components,
     Progress,
     ConfigWindows,
+    Guide,
     Finish,
 }
 
@@ -110,6 +109,10 @@ struct WizardState {
     payload_root: Option<PathBuf>,
     source_exe: Option<PathBuf>,
     progress: aura_probe::install::ProgressLog,
+    /// Primera linea visible del visor de guia.
+    guide_scroll: usize,
+    /// Pagina a la que vuelve el visor (configuracion o resumen).
+    guide_return: Page,
 }
 
 static PAYLOAD_DAEMON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload-Aura.exe"));
@@ -572,20 +575,6 @@ fn screenshot_rects(layout: &Layout, dpi: u32) -> (RECT, RECT) {
     (top_rect, bottom_rect)
 }
 
-fn guide_pdf_path() -> PathBuf {
-    let installed = default_prefix().join("guia").join("GUIA-WINDOWS.pdf");
-    if installed.is_file() {
-        return installed;
-    }
-    let shared = state();
-    if let Ok(guard) = shared.lock() {
-        if let Some(root) = &guard.payload_root {
-            return root.join("guia").join("GUIA-WINDOWS.pdf");
-        }
-    }
-    installed
-}
-
 fn load_guiabmp_bottom() -> Option<HBITMAP> {
     let bits = GUIA_BITMAP_BOTTOM.get().copied().unwrap_or(0);
     if bits == 0 {
@@ -626,6 +615,144 @@ fn load_bitmap_file(path: &Path) -> usize {
     } {
         Ok(handle) => handle.0 as usize,
         Err(_) => 0,
+    }
+}
+
+/// Lineas de la guia listas para pintar: (texto, tipo) con tipo 0 cuerpo,
+/// 1 subtitulo y 2 titulo. El Markdown se limpia y se ajusta a la caja.
+fn guide_lines() -> &'static Vec<(String, u8)> {
+    static LINES: std::sync::OnceLock<Vec<(String, u8)>> = std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        let mut out: Vec<(String, u8)> = Vec::new();
+        for raw in GUIA_MD.lines() {
+            let line = raw.trim();
+            if line.starts_with("```") {
+                continue;
+            }
+            if let Some(t) = line.strip_prefix("# ") {
+                push_wrapped(&mut out, t, 2, 38);
+                continue;
+            }
+            if let Some(t) = line
+                .strip_prefix("## ")
+                .or_else(|| line.strip_prefix("### "))
+            {
+                push_wrapped(&mut out, t, 1, 52);
+                continue;
+            }
+            if line.starts_with('|') {
+                if line.contains("---") {
+                    continue;
+                }
+                let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+                push_wrapped(&mut out, &clean_inline(&cells.join(" - ")), 0, 66);
+                continue;
+            }
+            if line.is_empty() {
+                out.push((String::new(), 0));
+                continue;
+            }
+            let cleaned = clean_inline(line);
+            if !cleaned.is_empty() {
+                push_wrapped(&mut out, &cleaned, 0, 66);
+            }
+        }
+        out
+    })
+}
+
+fn push_wrapped(out: &mut Vec<(String, u8)>, text: &str, kind: u8, width: usize) {
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        if cur.is_empty() {
+            cur.push_str(word);
+        } else if cur.chars().count() + 1 + word.chars().count() <= width {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            out.push((std::mem::take(&mut cur), kind));
+            cur = word.to_string();
+        }
+        while cur.chars().count() > width {
+            let head: String = cur.chars().take(width).collect();
+            let rest: String = cur.chars().skip(width).collect();
+            out.push((head, kind));
+            cur = rest;
+        }
+    }
+    if !cur.is_empty() {
+        out.push((cur, kind));
+    }
+    out.push((String::new(), 0));
+}
+
+/// Quita el marcado simple del Markdown (negritas, codigo, enlaces, imagenes).
+fn clean_inline(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '!' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            if let Some(end) = chars[i..].iter().position(|&c| c == ')') {
+                i += end + 1;
+                continue;
+            }
+        }
+        if chars[i] == '[' {
+            if let Some(close) = chars[i..].iter().position(|&c| c == ']') {
+                if i + close + 1 < chars.len() && chars[i + close + 1] == '(' {
+                    if let Some(end) = chars[i..].iter().position(|&c| c == ')') {
+                        out.extend(&chars[i + 1..i + close]);
+                        i += end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if chars[i] != '*' && chars[i] != '`' {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out.trim().to_string()
+}
+
+fn guide_box_rect(layout: &Layout, dpi: u32) -> RECT {
+    RECT {
+        left: layout.content.left,
+        top: layout.content.top + scale(72, dpi),
+        right: layout.content.right,
+        bottom: layout.next.top - scale(16, dpi),
+    }
+}
+
+fn guide_track_rect(layout: &Layout, dpi: u32) -> RECT {
+    let b = guide_box_rect(layout, dpi);
+    RECT {
+        left: b.right - scale(16, dpi),
+        top: b.top + scale(6, dpi),
+        right: b.right - scale(6, dpi),
+        bottom: b.bottom - scale(6, dpi),
+    }
+}
+
+fn guide_visible_lines(layout: &Layout, dpi: u32) -> usize {
+    let b = guide_box_rect(layout, dpi);
+    let usable = (b.bottom - b.top - scale(20, dpi)).max(scale(19, dpi));
+    (usable / scale(19, dpi)).max(1) as usize
+}
+
+#[must_use]
+fn guide_max_scroll(total: usize, visible: usize) -> usize {
+    total.saturating_sub(visible)
+}
+
+/// Atajo para abrir el visor desde otra pagina.
+fn open_guide(back_to: Page) {
+    if let Ok(mut guard) = state().lock() {
+        guard.guide_return = back_to;
+        guard.guide_scroll = 0;
+        guard.page = Page::Guide;
     }
 }
 
@@ -1229,6 +1356,90 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                 )
             };
         }
+        Page::Guide => {
+            let title = RECT {
+                left: cx,
+                top: layout.content.top,
+                right: cx + cw,
+                bottom: layout.content.top + scale(34, dpi),
+            };
+            unsafe {
+                draw_text(
+                    memdc,
+                    "Guía de Windows",
+                    title,
+                    assets.font_title(),
+                    FG,
+                    DT_LEFT,
+                )
+            };
+            let hint = RECT {
+                left: cx,
+                top: title.bottom + scale(4, dpi),
+                right: cx + cw,
+                bottom: title.bottom + scale(26, dpi),
+            };
+            unsafe {
+                draw_text(
+                    memdc,
+                    "Rueda del ratón o flechas para desplazarte.",
+                    hint,
+                    assets.font_small(),
+                    MUTED,
+                    DT_LEFT,
+                )
+            };
+            let b = guide_box_rect(&layout, dpi);
+            let _ = unsafe { FillRect(memdc, &b, assets.brush_card()) };
+            let _ = unsafe { FrameRect(memdc, &b, assets.brush_accent()) };
+            let lines = guide_lines();
+            let total = lines.len();
+            let visible = guide_visible_lines(&layout, dpi);
+            let max_scroll = guide_max_scroll(total, visible);
+            let scroll = snapshot.guide_scroll.min(max_scroll);
+            let text_x = b.left + scale(14, dpi);
+            let text_w = b.right - scale(30, dpi) - text_x;
+            let mut y = b.top + scale(10, dpi);
+            for (text, kind) in lines.iter().skip(scroll) {
+                if y >= b.bottom - scale(8, dpi) {
+                    break;
+                }
+                let (font, lh) = match kind {
+                    2 => (assets.font_title(), scale(30, dpi)),
+                    1 => (assets.font_body(), scale(24, dpi)),
+                    _ => (assets.font_small(), scale(19, dpi)),
+                };
+                let rect = RECT {
+                    left: text_x,
+                    top: y,
+                    right: text_x + text_w,
+                    bottom: y + lh,
+                };
+                if !text.is_empty() {
+                    unsafe { draw_text(memdc, text, rect, font, FG, DT_LEFT) };
+                }
+                y += lh;
+            }
+            let track = guide_track_rect(&layout, dpi);
+            let _ = unsafe { FillRect(memdc, &track, assets.brush_bg()) };
+            if total > visible {
+                let track_h = track.bottom - track.top;
+                let thumb_h = (track_h * visible as i32 / total as i32).max(scale(24, dpi));
+                let thumb_y = track.top
+                    + if max_scroll > 0 {
+                        (track_h - thumb_h) * scroll as i32 / max_scroll as i32
+                    } else {
+                        0
+                    };
+                let thumb = RECT {
+                    left: track.left,
+                    top: thumb_y,
+                    right: track.right,
+                    bottom: thumb_y + thumb_h,
+                };
+                let _ = unsafe { FillRect(memdc, &thumb, assets.brush_accent()) };
+            }
+        }
         Page::Finish => {
             let ok = snapshot.done_code == Some(0);
             // Circulo con check o aspa.
@@ -1381,6 +1592,10 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
             unsafe { draw_button(memdc, &layout.next, "Listo, lo hice", true, &assets, dpi) };
             unsafe { draw_button(memdc, &layout.cancel, "Cerrar", false, &assets, dpi) };
         }
+        Page::Guide => {
+            unsafe { draw_button(memdc, &layout.next, "Volver", true, &assets, dpi) };
+            unsafe { draw_button(memdc, &layout.cancel, "Cerrar", false, &assets, dpi) };
+        }
         Page::Finish => {
             if snapshot.done_code == Some(0) {
                 unsafe { draw_button(memdc, &layout.next, "Ver la guia", true, &assets, dpi) };
@@ -1402,6 +1617,7 @@ struct SnapshotParts {
     detected: Detected,
     done_code: Option<i32>,
     progress: Vec<(u8, String)>,
+    guide_scroll: usize,
 }
 
 impl WizardState {
@@ -1420,6 +1636,7 @@ impl WizardState {
             },
             done_code: self.done_code,
             progress: self.progress.lock().map(|g| g.clone()).unwrap_or_default(),
+            guide_scroll: self.guide_scroll,
         }
     }
 }
@@ -1499,21 +1716,6 @@ fn relaunch_elevated(extra_flags: &[&str]) -> bool {
         }
         Err(_) => false,
     }
-}
-
-fn open_external(path: &str) {
-    let file_w = wide(path);
-    let verb_w = wide("open");
-    let _ = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(file_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
 }
 
 fn start_install(hwnd: HWND) {
@@ -1655,6 +1857,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEWHEEL => {
+            if let Some((layout, snapshot)) = current_layout(hwnd) {
+                if snapshot.page == Page::Guide {
+                    let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+                        0 => 96,
+                        value => value,
+                    };
+                    let max_scroll =
+                        guide_max_scroll(guide_lines().len(), guide_visible_lines(&layout, dpi));
+                    let steps = (delta / 120) * 3;
+                    if let Ok(mut guard) = state().lock() {
+                        let cur = i32::try_from(guard.guide_scroll).unwrap_or(i32::MAX);
+                        guard.guide_scroll = (cur - steps).clamp(0, max_scroll as i32) as usize;
+                    }
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
         WM_TIMER => {
             let mut advance = false;
             if let Ok(guard) = state().lock() {
@@ -1738,13 +1960,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         } else if rect_contains(&screenshot_rects(&layout, dpi).0, x, y)
                             || rect_contains(&screenshot_rects(&layout, dpi).1, x, y)
                         {
-                            open_external(&guide_pdf_path().display().to_string());
+                            open_guide(Page::ConfigWindows);
+                            invalidate(hwnd);
+                        }
+                    }
+                    Page::Guide => {
+                        if rect_contains(&layout.next, x, y) {
+                            if let Ok(mut guard) = state().lock() {
+                                let back = guard.guide_return;
+                                guard.page = back;
+                            }
+                            invalidate(hwnd);
+                        } else if rect_contains(&layout.cancel, x, y) {
+                            let _ = unsafe { DestroyWindow(hwnd) };
+                        } else if rect_contains(&guide_track_rect(&layout, dpi), x, y) {
+                            let track = guide_track_rect(&layout, dpi);
+                            let max_scroll = guide_max_scroll(
+                                guide_lines().len(),
+                                guide_visible_lines(&layout, dpi),
+                            );
+                            let span = (track.bottom - track.top).max(1);
+                            let frac = ((y - track.top) as f64 / span as f64).clamp(0.0, 1.0);
+                            let target = (frac * max_scroll as f64) as usize;
+                            if let Ok(mut guard) = state().lock() {
+                                guard.guide_scroll = target;
+                            }
+                            invalidate(hwnd);
                         }
                     }
                     Page::Finish => {
                         if snapshot.done_code == Some(0) && rect_contains(&layout.next, x, y) {
-                            let guide = default_prefix().join("guia").join("GUIA-WINDOWS.md");
-                            open_external(&guide.display().to_string());
+                            open_guide(Page::Finish);
+                            invalidate(hwnd);
                         } else if rect_contains(&layout.cancel, x, y) {
                             let _ = unsafe { DestroyWindow(hwnd) };
                         }
@@ -1791,6 +2038,50 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         invalidate(hwnd);
                     } else if code == 0x1B {
                         let _ = unsafe { DestroyWindow(hwnd) };
+                    }
+                }
+                Page::Guide => {
+                    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+                        0 => 96,
+                        value => value,
+                    };
+                    let visible = current_layout(hwnd)
+                        .map_or(10, |(layout, _)| guide_visible_lines(&layout, dpi));
+                    let max_scroll = guide_max_scroll(guide_lines().len(), visible);
+                    let mut changed = false;
+                    if let Ok(mut guard) = state().lock() {
+                        match code {
+                            0x26 => {
+                                guard.guide_scroll = guard.guide_scroll.saturating_sub(1);
+                                changed = true;
+                            }
+                            0x28 => {
+                                guard.guide_scroll =
+                                    guard.guide_scroll.saturating_add(1).min(max_scroll);
+                                changed = true;
+                            }
+                            0x21 => {
+                                guard.guide_scroll = guard.guide_scroll.saturating_sub(visible);
+                                changed = true;
+                            }
+                            0x22 => {
+                                guard.guide_scroll =
+                                    guard.guide_scroll.saturating_add(visible).min(max_scroll);
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if code == u32::from(VK_RETURN.0) {
+                        if let Ok(mut guard) = state().lock() {
+                            let back = guard.guide_return;
+                            guard.page = back;
+                        }
+                        invalidate(hwnd);
+                    } else if code == 0x1B {
+                        let _ = unsafe { DestroyWindow(hwnd) };
+                    } else if changed {
+                        invalidate(hwnd);
                     }
                 }
                 Page::Progress => {}
@@ -1918,6 +2209,8 @@ fn main() {
         payload_root: extracted.clone(),
         source_exe: extracted.as_ref().map(|d| d.join("Aura.exe")),
         progress: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        guide_scroll: 0,
+        guide_return: Page::Finish,
     };
     let _ = STATE.set(Arc::new(Mutex::new(wizard)));
     let _ = BITMAP_WIZARD.set(load_wizard_bitmap_value(extracted.as_deref()));
@@ -2016,7 +2309,8 @@ fn has_battery_default(detected: &Detected) -> bool {
 mod tests {
     use super::{
         Component, Layout, Page, Toggles, battery_present, button_rects, component_row,
-        compute_layout, hit_component, page_after_install, screenshot_rects,
+        compute_layout, guide_lines, guide_max_scroll, hit_component, page_after_install,
+        screenshot_rects,
     };
     use aura_probe::corpus::Mode;
 
@@ -2056,6 +2350,26 @@ mod tests {
         let bottom_h = bottom.bottom - bottom.top;
         assert!((top_h - (top.right - top.left) * 50 / 280).abs() <= 1);
         assert!((bottom_h - (bottom.right - bottom.left) * 40 / 245).abs() <= 1);
+    }
+
+    #[test]
+    fn guide_lines_are_clean_and_wrapped() {
+        let lines = guide_lines();
+        assert!(lines.len() > 40, "lineas: {}", lines.len());
+        assert!(lines.iter().any(|(_, kind)| *kind == 2));
+        for (text, kind) in lines.iter() {
+            assert!(!text.contains("**"), "marcado en: {text}");
+            assert!(!text.contains("]("), "enlace en: {text}");
+            if *kind == 0 {
+                assert!(text.chars().count() <= 66, "linea larga: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn guide_scroll_range_clamps() {
+        assert_eq!(guide_max_scroll(100, 18), 82);
+        assert_eq!(guide_max_scroll(10, 18), 0);
     }
 
     #[test]

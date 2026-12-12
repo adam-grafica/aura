@@ -278,7 +278,9 @@ struct Layout {
     header_text_x: i32,
     pills: [RECT; 4],
     detail: RECT,
-    tabs: [RECT; 3],
+    tabs: [RECT; 4],
+    settings_check: RECT,
+    settings_edit: RECT,
     spark: RECT,
     footer: RECT,
 }
@@ -347,14 +349,14 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
     let tab_y = detail.top + scale(8, dpi);
     let tab_h = scale(24, dpi);
     let tabs_w = detail.right - detail.left - 2 * scale(14, dpi);
-    let tab_w = tabs_w / 3;
-    let mut tabs = [RECT::default(); 3];
+    let tab_w = tabs_w / 4;
+    let mut tabs = [RECT::default(); 4];
     for (i, tab) in tabs.iter_mut().enumerate() {
         let left = detail.left + scale(14, dpi) + i as i32 * tab_w;
         *tab = RECT {
             left,
             top: tab_y,
-            right: if i == 2 {
+            right: if i == 3 {
                 detail.right - scale(14, dpi)
             } else {
                 left + tab_w
@@ -363,6 +365,22 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         };
     }
 
+    let btn_w = (tabs_w - scale(10, dpi)) / 2;
+    let btn_y = detail.bottom - scale(48, dpi);
+    let btn_h = scale(32, dpi);
+    let settings_check = RECT {
+        left: detail.left + scale(14, dpi),
+        top: btn_y,
+        right: detail.left + scale(14, dpi) + btn_w,
+        bottom: btn_y + btn_h,
+    };
+    let settings_edit = RECT {
+        left: settings_check.right + scale(10, dpi),
+        top: btn_y,
+        right: settings_check.right + scale(10, dpi) + btn_w,
+        bottom: btn_y + btn_h,
+    };
+
     Layout {
         header,
         ring,
@@ -370,6 +388,8 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         pills,
         detail,
         tabs,
+        settings_check,
+        settings_edit,
         spark,
         footer,
     }
@@ -662,7 +682,12 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
     let mut y = layout.tabs[0].bottom + scale(10, dpi);
     let line_h = scale(26, dpi);
     for (label, value) in state::screen_lines(&model) {
-        if y + line_h > layout.detail.bottom - scale(6, dpi) {
+        let lines_bottom = if model.screen == Screen::Ajustes {
+            layout.settings_check.top - scale(8, dpi)
+        } else {
+            layout.detail.bottom - scale(6, dpi)
+        };
+        if y + line_h > lines_bottom {
             break;
         }
         let row = RECT {
@@ -706,6 +731,47 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
         };
         y = row.bottom;
     }
+    if model.screen == Screen::Ajustes {
+        let check_label = if let Some(info) = &model.update {
+            format!("Descargar {}", info.version)
+        } else if model.update_checking {
+            "Buscando...".to_string()
+        } else {
+            "Buscar actualizaciones".to_string()
+        };
+        let check_brush = if model.update.is_some() {
+            assets.brush_accent()
+        } else {
+            assets.brush_card()
+        };
+        let _ = unsafe { FillRect(memdc, &layout.settings_check, check_brush) };
+        unsafe {
+            draw_text(
+                memdc,
+                &check_label,
+                layout.settings_check,
+                assets.font_semi(),
+                if model.update.is_some() {
+                    DARK_ON_ACCENT
+                } else {
+                    FG
+                },
+                DT_CENTER,
+            )
+        };
+        let _ = unsafe { FillRect(memdc, &layout.settings_edit, assets.brush_card()) };
+        unsafe {
+            draw_text(
+                memdc,
+                "Editar config.json",
+                layout.settings_edit,
+                assets.font_semi(),
+                FG,
+                DT_CENTER,
+            )
+        };
+    }
+
     if model.screen == Screen::Estado {
         if let Some(s) = status {
             if y + scale(20, dpi) <= layout.detail.bottom - scale(4, dpi) {
@@ -943,6 +1009,9 @@ fn set_screen(screen: Screen) {
     if let Some(shared) = shared() {
         if let Ok(mut model) = shared.lock() {
             model.screen = screen;
+            if screen == Screen::Ajustes {
+                state::refresh_config_lines(&mut model);
+            }
         }
     }
 }
@@ -1008,9 +1077,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let y = ((lparam.0 >> 16) & 0xFFFF) as i32;
             if let Some((layout, _)) = current_layout(hwnd) {
                 let model_now = model_snapshot();
-                if let Some(info) = &model_now.update {
-                    if rect_contains(&layout.footer, x, y) {
+                if rect_contains(&layout.footer, x, y) {
+                    if let Some(info) = &model_now.update {
                         open_external(&info.url);
+                    } else {
+                        set_screen(Screen::Ajustes);
+                        invalidate(hwnd);
+                    }
+                    return LRESULT(0);
+                }
+                if model_now.screen == Screen::Ajustes {
+                    if rect_contains(&layout.settings_check, x, y) {
+                        if let Some(info) = &model_now.update {
+                            open_external(&info.url);
+                        } else if let Some(shared) = shared() {
+                            state::request_update_check(shared, make_notify(hwnd.0 as usize));
+                        }
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
+                    if rect_contains(&layout.settings_edit, x, y) {
+                        state::open_config_in_notepad();
                         return LRESULT(0);
                     }
                 }
@@ -1265,6 +1352,9 @@ fn main() {
         let hwnd_bits = hwnd.0 as usize;
         let _pipe_thread =
             state::run_pipe_thread(shared.clone(), pipe_name, make_notify(hwnd_bits));
+        if let Ok(mut model) = shared.lock() {
+            state::refresh_config_lines(&mut model);
+        }
         let _update_thread = state::run_update_thread(shared, make_notify(hwnd_bits));
         // Arranque oculto en la bandeja: la ventana nace sin mostrarse.
         dump_state_file();

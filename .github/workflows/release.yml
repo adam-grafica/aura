@@ -1,0 +1,52 @@
+name: Release
+
+# Estrategia de releases de Aura:
+# - El panel consulta latest.json en
+#   https://github.com/adam-grafica/aura/releases/latest/download/latest.json
+# - Al empujar una etiqueta vX.Y.Z se compila el paquete con
+#   scripts/build-package.ps1, se generan exe+zip+latest.json (con el
+#   SHA256 del exe) y se publican como assets de la release.
+# - Para publicar una version nueva: sube PRODUCT_VERSION en
+#   rust/aura-probe/src/install.rs y el nombre del exe en
+#   scripts/build-package.ps1, commitea y crea la etiqueta.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependencias del PDF de la guia
+        run: pip install reportlab pillow
+      - name: Compilar el paquete (exe unico)
+        shell: pwsh
+        run: ./scripts/build-package.ps1
+      - name: Generar latest.json
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $exe = "artifacts/dist/Aura-$version-win-x64.exe"
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = @{
+            version = $version
+            url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Aura-$version-win-x64.exe"
+            sha256 = $sha
+            notes = "Aura $version para Windows 11 x64."
+          } | ConvertTo-Json
+          Set-Content -Path artifacts/dist/latest.json -Value $manifest -Encoding UTF8
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/dist/Aura-*-win-x64.exe
+            artifacts/dist/Aura-*-win-x64-rust.zip
+            artifacts/dist/latest.json

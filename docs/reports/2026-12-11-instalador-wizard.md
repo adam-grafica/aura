@@ -98,3 +98,45 @@ instalar parpadeaban ventanas de consola. Corregido:
 - Exe unico regenerado: 3928064 bytes, SHA256
   56df85253c3161ae266379229196c19b86d32bf79e0b3e77c2c9301e3984fc22,
   copiado al Escritorio y verificado abriendo la ventana.
+
+## Actualizacion 2026-12-12: guia dentro del instalador y canal GitHub
+
+Reporte del usuario: al tocar la captura, el PDF se abria en el
+navegador y fallaba («error al cargar el documento»). Causa raiz en
+dos capas, ambas corregidas:
+
+- El PDF instalado pesaba 0 bytes: scripts/build-package.ps1 nunca
+  generaba el PDF en el staging, asi que el payload incrustaba un
+  archivo vacio. Ahora el paquete genera la guia con
+  scripts/make-guia-pdf.py ANTES de compilar el asistente, copia las
+  franjas .bmp y aborta si el PDF no supera 1 KB. Verificado:
+  138692 bytes, 4 paginas (pypdf).
+- Nada de navegador: el asistente tiene un visor de guia propio
+  (Page::Guide). Texto completo del Markdown incrustado, limpio de
+  marcado y ajustado a la caja, con titulo/subtitulos en fuentes
+  reales, caja con borde, barra de desplazamiento (clic, rueda del
+  raton y flechas/PageUp/PageDown) y botones Volver/Cerrar. Entran
+  desde la pagina de configuracion (tocar un detalle) y desde el
+  boton «Ver la guia» del resumen. Sin PDF externo ni ShellExecute.
+  Tests guide_lines_are_clean_and_wrapped y guide_scroll_range_clamps.
+
+Panel: nueva pantalla Ajustes (4a pestana) con la version instalada
+siempre visible (tambien en el pie: «Aura v0.0.1 - ...»), estado de
+actualizaciones, parametros efectivos leidos de config.json (brillo
+CA/bateria, EcoQoS, umbrales Eco/critico, impulso, reposo), boton
+«Buscar actualizaciones» (comprobacion inmediata con estado
+«Buscando...»/«Estas al dia»/error visible) y boton «Editar
+config.json» (Bloc de notas; crea el predeterminado si falta). El
+pie del panel siempre muestra la version, y tocarlo sin aviso abre
+Ajustes.
+
+Canal de actualizaciones (GitHub Releases): el panel consulta por
+defecto https://github.com/adam-grafica/aura/releases/latest/download/
+latest.json (variable AURA_UPDATE_URL sigue mandando si se define).
+Estrategia estandar de software: repo publico adam-grafica/aura,
+release v0.0.1 con exe+zip+latest.json (version, url, sha256,
+notas), y .github/workflows/release.yml para publicar las siguientes
+versiones al crear una etiqueta vX.Y.Z.
+
+Exe unico regenerado: 4173824 bytes, SHA256
+3ab4c42d6e3e88c8c369a65a48c9a5ca4b18c78dc37851df98dacea8eefe7114.
