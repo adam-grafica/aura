@@ -17,6 +17,7 @@
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -240,6 +241,7 @@ fn verify_round(oracle: &Path, trace: &Path, out_dir: &Path) -> Result<u32, Stri
         .arg("--from")
         .arg(trace)
         .arg("--verify")
+        .creation_flags(0x0800_0000)
         .output()
         .map_err(|e| format!("no se pudo ejecutar el oraculo: {e}"))?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();

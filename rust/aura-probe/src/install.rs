@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -159,6 +160,7 @@ pub fn product_data_dir() -> PathBuf {
 fn run_capture(program: &str, args: &[&str]) -> Result<(i32, String), String> {
     let output = Command::new(program)
         .args(args)
+        .creation_flags(0x0800_0000)
         .output()
         .map_err(|error| format!("no se pudo iniciar {program}: {error}"))?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();

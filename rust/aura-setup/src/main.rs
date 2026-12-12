@@ -26,10 +26,10 @@ use windows::Win32::Graphics::Gdi::{
     BITMAP, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, FrameRect, GetObjectW, HBITMAP, HBRUSH,
-    HDC, HFONT, HGDIOBJ, HPEN, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, StretchBlt, TRANSPARENT,
-    UpdateWindow,
+    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, FrameRect, GetObjectW, HALFTONE, HBITMAP,
+    HBRUSH, HDC, HFONT, HGDIOBJ, HPEN, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    RoundRect, SRCCOPY, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchBlt,
+    TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
@@ -122,10 +122,13 @@ static GUIA_PNG_RECOMENDACIONES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/recomendaciones.png"));
 static GUIA_PDF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/GUIA-WINDOWS.pdf"));
 static GUIA_BMP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/energia-bateria.bmp"));
+static GUIA_TOP_BMP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/energia-top.bmp"));
+static GUIA_BOTTOM_BMP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/energia-bottom.bmp"));
 
 static STATE: OnceLock<Arc<Mutex<WizardState>>> = OnceLock::new();
 static BITMAP_WIZARD: OnceLock<usize> = OnceLock::new();
 static GUIA_BITMAP: OnceLock<usize> = OnceLock::new();
+static GUIA_BITMAP_BOTTOM: OnceLock<usize> = OnceLock::new();
 
 fn state() -> Arc<Mutex<WizardState>> {
     STATE.get().expect("estado del asistente").clone()
@@ -532,25 +535,41 @@ fn page_after_install(code: i32, has_battery: bool) -> Page {
     }
 }
 
-/// Rectangulo de la captura de Windows en la pagina de configuracion.
-fn screenshot_rect(layout: &Layout, dpi: u32) -> RECT {
-    let top = layout.content.top + scale(150, dpi);
+/// Detalles ampliados de la captura de Windows: arriba el desplegable de
+/// «Con batería» (280x50) y abajo el control del ahorro (245x40). Cada
+/// rectángulo conserva la proporción de su BMP; el rótulo va encima.
+fn screenshot_rects(layout: &Layout, dpi: u32) -> (RECT, RECT) {
     let avail_w = layout.content.right - layout.content.left;
-    let avail_bottom = layout.next.top - scale(16, dpi);
-    let avail_h = (avail_bottom - top).max(scale(40, dpi));
+    let avail_top = layout.content.top + scale(112, dpi);
+    let avail_bottom = layout.next.top - scale(66, dpi);
+    let block_h = (avail_bottom - avail_top).max(scale(48, dpi));
+    let cap_h = scale(30, dpi);
+    let gap = scale(18, dpi);
     let mut w = avail_w;
-    let mut h = w * 456 / 720;
-    if h > avail_h {
-        h = avail_h;
-        w = h * 720 / 456;
+    let mut top_h = w * 50 / 280;
+    let mut bottom_h = w * 40 / 245;
+    let total = cap_h + top_h + gap + cap_h + bottom_h;
+    if total > block_h {
+        let factor = block_h * 100 / total.max(1);
+        w = (w * factor / 100).max(scale(80, dpi));
+        top_h = w * 50 / 280;
+        bottom_h = w * 40 / 245;
     }
     let x = layout.content.left + (avail_w - w) / 2;
-    RECT {
+    let top_rect = RECT {
         left: x,
-        top,
+        top: avail_top + cap_h,
         right: x + w,
-        bottom: top + h,
-    }
+        bottom: avail_top + cap_h + top_h,
+    };
+    let bottom_top = top_rect.bottom + gap + cap_h;
+    let bottom_rect = RECT {
+        left: x,
+        top: bottom_top,
+        right: x + w,
+        bottom: bottom_top + bottom_h,
+    };
+    (top_rect, bottom_rect)
 }
 
 fn guide_pdf_path() -> PathBuf {
@@ -565,6 +584,15 @@ fn guide_pdf_path() -> PathBuf {
         }
     }
     installed
+}
+
+fn load_guiabmp_bottom() -> Option<HBITMAP> {
+    let bits = GUIA_BITMAP_BOTTOM.get().copied().unwrap_or(0);
+    if bits == 0 {
+        None
+    } else {
+        Some(HBITMAP(bits as *mut core::ffi::c_void))
+    }
 }
 
 fn load_guiabmp() -> Option<HBITMAP> {
@@ -732,6 +760,48 @@ fn load_wizard_bitmap() -> Option<HBITMAP> {
     None
 }
 
+unsafe fn draw_strip(memdc: HDC, rect: RECT, bmp: Option<HBITMAP>, assets: &Assets) {
+    let _ = unsafe { SetStretchBltMode(memdc, HALFTONE) };
+    if let Some(bmp) = bmp {
+        let srcdc = unsafe { CreateCompatibleDC(Some(memdc)) };
+        let old_bmp = unsafe { SelectObject(srcdc, HGDIOBJ(bmp.0)) };
+        let mut info = BITMAP::default();
+        let got = unsafe {
+            GetObjectW(
+                HGDIOBJ(bmp.0),
+                u32::try_from(std::mem::size_of::<BITMAP>()).unwrap_or(0) as i32,
+                Some((&raw mut info).cast()),
+            )
+        };
+        let (sw, sh) = if got > 0 && info.bmWidth > 0 {
+            (info.bmWidth, info.bmHeight)
+        } else {
+            (280, 50)
+        };
+        let _ = unsafe { SetStretchBltMode(memdc, HALFTONE) };
+        let _ = unsafe {
+            StretchBlt(
+                memdc,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                Some(srcdc),
+                0,
+                0,
+                sw,
+                sh,
+                SRCCOPY,
+            )
+        };
+        let _ = unsafe { SelectObject(srcdc, old_bmp) };
+        let _ = unsafe { DeleteDC(srcdc) };
+    } else {
+        let _ = unsafe { FillRect(memdc, &rect, assets.brush_card()) };
+    }
+    let _ = unsafe { FrameRect(memdc, &rect, assets.brush_accent()) };
+}
+
 unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
     let dpi = match unsafe { GetDpiForWindow(hwnd) } {
         0 => 96,
@@ -771,6 +841,7 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
         } else {
             (400, 1000)
         };
+        let _ = unsafe { SetStretchBltMode(memdc, HALFTONE) };
         let _ = unsafe {
             StretchBlt(
                 memdc,
@@ -1092,14 +1163,13 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                     DT_LEFT,
                 )
             };
-            let bullets = [
-                "1. En «Ahorro de energía» (abajo en la captura) elige Nunca.",
-                "2. En «Modo de energía con batería» elige Equilibrado.",
-                "Haz los cambios en Configuración de Windows y vuelve aquí.",
+            let intro = [
+                "Haz estos 2 ajustes en Configuracion de Windows:",
+                "despues vuelve aqui y pulsa Listo, lo hice.",
             ];
             draw_lines(
                 memdc,
-                bullets.as_ref(),
+                intro.as_ref(),
                 cx,
                 title.bottom + scale(10, dpi),
                 cw,
@@ -1107,64 +1177,51 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                 FG,
                 scale(26, dpi),
             );
-            let shot = screenshot_rect(&layout, dpi);
-            if let Some(bmp) = load_guiabmp() {
-                let srcdc = unsafe { CreateCompatibleDC(Some(memdc)) };
-                let old_bmp = unsafe { SelectObject(srcdc, HGDIOBJ(bmp.0)) };
-                let mut info = BITMAP::default();
-                let got = unsafe {
-                    GetObjectW(
-                        HGDIOBJ(bmp.0),
-                        u32::try_from(std::mem::size_of::<BITMAP>()).unwrap_or(0) as i32,
-                        Some((&raw mut info).cast()),
-                    )
-                };
-                let (sw, sh) = if got > 0 && info.bmWidth > 0 {
-                    (info.bmWidth, info.bmHeight)
-                } else {
-                    (720, 456)
-                };
-                let _ = unsafe {
-                    StretchBlt(
-                        memdc,
-                        shot.left,
-                        shot.top,
-                        shot.right - shot.left,
-                        shot.bottom - shot.top,
-                        Some(srcdc),
-                        0,
-                        0,
-                        sw,
-                        sh,
-                        SRCCOPY,
-                    )
-                };
-                let _ = unsafe { SelectObject(srcdc, old_bmp) };
-                let _ = unsafe { DeleteDC(srcdc) };
-                let _ = unsafe { FrameRect(memdc, &shot, assets.brush_accent()) };
-            } else {
-                let _ = unsafe { FillRect(memdc, &shot, assets.brush_card()) };
-                unsafe {
-                    draw_text(
-                        memdc,
-                        "Configuracion > Energia y bateria",
-                        shot,
-                        assets.font_body(),
-                        MUTED,
-                        DT_CENTER,
-                    )
-                };
-            }
-            let hint = RECT {
+            let (top_shot, bottom_shot) = screenshot_rects(&layout, dpi);
+            let cap1 = RECT {
                 left: cx,
-                top: shot.bottom + scale(10, dpi),
+                top: top_shot.top - scale(30, dpi),
                 right: cx + cw,
-                bottom: shot.bottom + scale(30, dpi),
+                bottom: top_shot.top - scale(6, dpi),
             };
             unsafe {
                 draw_text(
                     memdc,
-                    "Toca la captura para abrir la guia completa (PDF).",
+                    "1 - Modo de energia con bateria: elige Equilibrado",
+                    cap1,
+                    assets.font_body(),
+                    FG,
+                    DT_LEFT,
+                )
+            };
+            unsafe { draw_strip(memdc, top_shot, load_guiabmp(), &assets) };
+            let cap2 = RECT {
+                left: cx,
+                top: bottom_shot.top - scale(30, dpi),
+                right: cx + cw,
+                bottom: bottom_shot.top - scale(6, dpi),
+            };
+            unsafe {
+                draw_text(
+                    memdc,
+                    "2 - Ahorro de energia: elige Nunca",
+                    cap2,
+                    assets.font_body(),
+                    FG,
+                    DT_LEFT,
+                )
+            };
+            unsafe { draw_strip(memdc, bottom_shot, load_guiabmp_bottom(), &assets) };
+            let hint = RECT {
+                left: cx,
+                top: bottom_shot.bottom + scale(10, dpi),
+                right: cx + cw,
+                bottom: bottom_shot.bottom + scale(30, dpi),
+            };
+            unsafe {
+                draw_text(
+                    memdc,
+                    "Toca un detalle para ver la pantalla completa (PDF).",
                     hint,
                     assets.font_small(),
                     MUTED,
@@ -1678,7 +1735,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             invalidate(hwnd);
                         } else if rect_contains(&layout.cancel, x, y) {
                             let _ = unsafe { DestroyWindow(hwnd) };
-                        } else if rect_contains(&screenshot_rect(&layout, dpi), x, y) {
+                        } else if rect_contains(&screenshot_rects(&layout, dpi).0, x, y)
+                            || rect_contains(&screenshot_rects(&layout, dpi).1, x, y)
+                        {
                             open_external(&guide_pdf_path().display().to_string());
                         }
                     }
@@ -1797,6 +1856,8 @@ fn extract_payload() -> Option<PathBuf> {
     );
     let _ = std::fs::write(guia_dir.join("GUIA-WINDOWS.pdf"), GUIA_PDF);
     let _ = std::fs::write(guia_dir.join("energia-bateria.bmp"), GUIA_BMP);
+    let _ = std::fs::write(guia_dir.join("energia-top.bmp"), GUIA_TOP_BMP);
+    let _ = std::fs::write(guia_dir.join("energia-bottom.bmp"), GUIA_BOTTOM_BMP);
     Some(dir)
 }
 
@@ -1861,7 +1922,10 @@ fn main() {
     let _ = STATE.set(Arc::new(Mutex::new(wizard)));
     let _ = BITMAP_WIZARD.set(load_wizard_bitmap_value(extracted.as_deref()));
     let _ = GUIA_BITMAP.set(extracted.as_ref().map_or(0, |d| {
-        load_bitmap_file(&d.join("guia").join("energia-bateria.bmp"))
+        load_bitmap_file(&d.join("guia").join("energia-top.bmp"))
+    }));
+    let _ = GUIA_BITMAP_BOTTOM.set(extracted.as_ref().map_or(0, |d| {
+        load_bitmap_file(&d.join("guia").join("energia-bottom.bmp"))
     }));
 
     unsafe {
@@ -1952,7 +2016,7 @@ fn has_battery_default(detected: &Detected) -> bool {
 mod tests {
     use super::{
         Component, Layout, Page, Toggles, battery_present, button_rects, component_row,
-        compute_layout, hit_component, page_after_install, screenshot_rect,
+        compute_layout, hit_component, page_after_install, screenshot_rects,
     };
     use aura_probe::corpus::Mode;
 
@@ -1980,12 +2044,18 @@ mod tests {
     }
 
     #[test]
-    fn screenshot_rect_fits_content() {
-        let layout = compute_layout(680, 500, 96, Page::Welcome);
-        let rect = screenshot_rect(&layout, 96);
-        assert!(rect.right > rect.left && rect.bottom > rect.top);
-        assert!(rect.left >= layout.content.left);
-        assert!(rect.bottom <= layout.next.top);
+    fn screenshot_rects_fit_and_keep_aspect() {
+        let layout = compute_layout(680, 500, 96, Page::ConfigWindows);
+        let (top, bottom) = screenshot_rects(&layout, 96);
+        assert!(top.right > top.left && bottom.bottom > bottom.top);
+        assert!(top.left >= layout.content.left);
+        assert!(bottom.right <= layout.content.right);
+        assert!(bottom.bottom <= layout.next.top - 66);
+        assert!(top.bottom < bottom.top);
+        let top_h = top.bottom - top.top;
+        let bottom_h = bottom.bottom - bottom.top;
+        assert!((top_h - (top.right - top.left) * 50 / 280).abs() <= 1);
+        assert!((bottom_h - (bottom.right - bottom.left) * 40 / 245).abs() <= 1);
     }
 
     #[test]

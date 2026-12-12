@@ -75,3 +75,26 @@ desatendida con el propio asistente en modo silencioso.
   y diario. El exe unico lo incrustra todo (build.rs desde el staging).
 - Sin perfiles manuales: la adaptacion es por demanda (senales reales),
   no por etiquetas Juego/Desarrollo.
+
+## Actualizacion 2026-12-11 (tarde): aspecto visual del asistente
+
+Reporte del usuario con captura: la captura de Windows se veia
+aplastada y pixeleada, la marca lateral cortaba el tagline y al
+instalar parpadeaban ventanas de consola. Corregido:
+
+- Marca: aura-wizard.bmp regenerado (assets/guide/make_guide_bmps.py)
+  con el tagline en dos lineas y el pie ajustado a la caja (ya no se
+  corta). Verificado en pixeles sobre la ventana capturada.
+- Pagina de configuracion: fuera la captura completa estirada. Ahora
+  son dos detalles ampliados con la proporcion intacta (280x50 el
+  desplegable «Con bateria», 245x40 el control del ahorro), rotulos
+  en texto nativo nitido («1 - ... elige Equilibrado», «2 - ... elige
+  Nunca») y suavizado HALFTONE al escalar (tambien en la marca).
+  Tocar un detalle abre la guia PDF con la pantalla completa en HD.
+  Test screenshot_rects_fit_and_keep_aspect lo blinda.
+- Consola parpadeante: run_capture (powercfg/schtasks/reg del
+  instalador) y el oraculo de la sombra lanzan con CREATE_NO_WINDOW
+  (0x0800_0000). Sin ventanas CMD al instalar ni cada 30 min.
+- Exe unico regenerado: 3928064 bytes, SHA256
+  56df85253c3161ae266379229196c19b86d32bf79e0b3e77c2c9301e3984fc22,
+  copiado al Escritorio y verificado abriendo la ventana.

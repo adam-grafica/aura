@@ -64,6 +64,14 @@ fn main() {
         &out_dir.join("recomendaciones.png"),
     );
     copy_if_present(
+        &repo_root.join("assets/guide/energia-top.bmp"),
+        &out_dir.join("energia-top.bmp"),
+    );
+    copy_if_present(
+        &repo_root.join("assets/guide/energia-bottom.bmp"),
+        &out_dir.join("energia-bottom.bmp"),
+    );
+    copy_if_present(
         &repo_root.join("assets/guide/energia-bateria.bmp"),
         &out_dir.join("energia-bateria.bmp"),
     );
