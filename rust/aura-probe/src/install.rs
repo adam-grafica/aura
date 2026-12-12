@@ -98,6 +98,9 @@ pub struct InstallOptions {
     pub skip_battery: bool,
     /// Abrir la guia de Windows al terminar una instalacion real.
     pub open_guide: bool,
+    /// Ejecutable del daemon de origen si no es el proceso actual (el
+    /// asistente autocontenido lo extrae de su payload incrustado).
+    pub source_exe: Option<PathBuf>,
     /// Marca interna: este proceso ya es la copia relanzada con UAC.
     pub elevated: bool,
 }
@@ -795,12 +798,15 @@ fn rollback_install(ctx: &InstallCtx, journal: &Journal, options: &InstallOption
 /// como llegaron (para el relanzamiento elevado).
 #[must_use]
 pub fn run_install(options: &InstallOptions, raw_args: &[String]) -> i32 {
-    let source_exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(error) => {
-            eprintln!("installer: no se pudo resolver el ejecutable: {error}");
-            return 1;
-        }
+    let source_exe = match &options.source_exe {
+        Some(p) => p.clone(),
+        None => match std::env::current_exe() {
+            Ok(p) => p,
+            Err(error) => {
+                eprintln!("installer: no se pudo resolver el ejecutable: {error}");
+                return 1;
+            }
+        },
     };
     let payload_root = options
         .payload_root

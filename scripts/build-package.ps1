@@ -1,11 +1,15 @@
-# Paquete final Rust de Aura (R7): compila en release ambos binarios, monta el
-# payload que espera el instalador y lo comprime con tope de 15 MB.
+# Paquete final Rust de Aura (R7): ejecutable unico autocontenido.
 #
-# Layout del ZIP (raiz = payload):
-#   Aura.exe                 daemon Rust + install/uninstall/ensure
-#   panel\Aura.Panel.exe     panel nativo
-#   aura.ico                 icono de bandeja
-#   LEEME.txt
+# Orden de construccion:
+#   1. aura-probe (daemon) y aura-panel en release.
+#   2. Se monta el payload en artifacts\dist\rust\staging\.
+#   3. aura-setup se compila con AURA_PAYLOAD_DIR=staging: el payload
+#      (daemon, panel, icono, guia con capturas e imagen del asistente)
+#      queda incrustado en el binario via build.rs.
+#   4. Entregables:
+#      - artifacts\dist\Aura-0.0.1-win-x64.exe   (el instalador unico)
+#      - artifacts\dist\Aura-0.0.1-win-x64-rust.zip (ese mismo exe comprimido)
+#
 # Uso: pwsh -File scripts\build-package.ps1 [-OutDir artifacts\dist]
 param(
     [string]$OutDir = "artifacts\dist"
@@ -13,12 +17,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-# Target alternativo: el release de aura-probe puede estar en ejecucion (sombra R5)
-# y Windows no deja sobrescribir un .exe en uso.
+# Target alternativo: el release en uso (sombra R5) no se puede sobrescribir.
 $targetDir = Join-Path $root "artifacts\cargo-target-r7"
 $probeExe = Join-Path $targetDir "release\aura-probe.exe"
 $panelExe = Join-Path $targetDir "release\aura-panel.exe"
 $setupExe = Join-Path $targetDir "release\aura-setup.exe"
+$singleExeName = "Aura-0.0.1-win-x64.exe"
 
 Push-Location $root
 try {
@@ -28,9 +32,6 @@ try {
     Write-Host "Compilando aura-panel (release, -j 1)..."
     cargo build --release -j 1 --manifest-path "rust\aura-panel\Cargo.toml" --target-dir $targetDir
     if ($LASTEXITCODE -ne 0) { throw "cargo build aura-panel fallo ($LASTEXITCODE)" }
-    Write-Host "Compilando aura-setup (release, -j 1)..."
-    cargo build --release -j 1 --manifest-path "rust\aura-setup\Cargo.toml" --target-dir $targetDir
-    if ($LASTEXITCODE -ne 0) { throw "cargo build aura-setup fallo ($LASTEXITCODE)" }
 
     $staging = Join-Path $OutDir "rust\staging"
     if (Test-Path $staging) {
@@ -40,49 +41,33 @@ try {
         Get-ChildItem $staging -Recurse -Directory | Sort-Object FullName -Descending | Remove-Item -Force -ErrorAction SilentlyContinue
     }
     New-Item -ItemType Directory -Force -Path (Join-Path $staging "panel") | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $staging "guia") | Out-Null
 
     Copy-Item $probeExe (Join-Path $staging "Aura.exe") -Force
     Copy-Item $panelExe (Join-Path $staging "panel\Aura.Panel.exe") -Force
-    Copy-Item $setupExe (Join-Path $staging "AuraSetup.exe") -Force
-    Copy-Item (Join-Path $root "assets\branding\aura-wizard.bmp") (Join-Path $staging "aura-wizard.bmp") -Force
     Copy-Item (Join-Path $root "assets\branding\aura.ico") (Join-Path $staging "aura.ico") -Force
-    $guiaDir = Join-Path $staging "guia"
-    New-Item -ItemType Directory -Force -Path $guiaDir | Out-Null
-    Copy-Item (Join-Path $root "docs\GUIA-WINDOWS.md") (Join-Path $guiaDir "GUIA-WINDOWS.md") -Force
-    Copy-Item (Join-Path $root "assets\guide\*.png") $guiaDir -Force
+    Copy-Item (Join-Path $root "assets\branding\aura-wizard.bmp") (Join-Path $staging "aura-wizard.bmp") -Force
+    Copy-Item (Join-Path $root "docs\GUIA-WINDOWS.md") (Join-Path $staging "guia\GUIA-WINDOWS.md") -Force
+    Copy-Item (Join-Path $root "assets\guide\*.png") (Join-Path $staging "guia") -Force
 
     $leeme = @"
-Aura 0.0.1 (Rust) - Windows 11 x64
+Aura 0.0.1 (Rust) - Windows 11 x64 - Instalador en 1 solo archivo
 
-Producto 100 % Rust: sin .NET. El instalador es el propio Aura.exe.
-
-INSTALAR
-  1. Extrae el ZIP en una carpeta temporal.
-  2. Ejecuta:  Aura.exe install
-     (pide permisos de administrador una sola vez via UAC)
-  Instala en C:\Program Files\Aura, crea el plan de energia
-  "Aura Dynamic" si falta, guarda el snapshot del estado original en
-  %ProgramData%\Aura\snapshot.json, crea las tareas Aura Agent (al iniciar
-  sesion) y Aura Ensure (vigilante cada 10 min) y el acceso del panel en
-  Inicio. Al terminar arranca el agente y el panel (oculto en la bandeja).
+INSTALAR (1 solo archivo, sin descomprimir nada)
+  1. Doble clic en Aura-0.0.1-win-x64.exe
+  2. Sigue el asistente: tu equipo ya viene detectado (CPU, grafica, RAM,
+     red y bateria si es notebook; en una sobremesa el apartado de bateria
+     se omite solo). Deja marcados los componentes y pulsa Instalar.
+  3. Windows pedira permiso de administrador (UAC): aceptalo.
+  4. Al terminar se abre la guia de Windows con capturas: deja el Ahorro de
+     bateria en Nunca y el modo de energia en bateria en Equilibrado.
+     Aura ya esta en tu bandeja (icono junto al reloj).
 
 DESINSTALAR
-  Aura.exe uninstall
-  Restaura el snapshot (plan, overlay y brillo originales), borra las tareas,
-  la clave de Inicio y la carpeta del programa. El snapshot se conserva para
-  una reinstalacion segura; --purge-data lo borra tambien.
-
-AJUSTES DE WINDOWS RECOMENDADOS (importante)
-  Configuracion > Sistema > Energia y bateria:
-  - Ahorro de energia: Nunca (apagar el automatico). Aura ya gobierna el
-    ahorro (perfil Eco, brillo reducido y EcoQoS) solo cuando toca; el
-    ahorro de Windows forzaria su modo encima y pelearian dos gobernadores.
-  - Modo de energia con bateria: Equilibrado. Con corriente alterna:
-    Maximo rendimiento o Equilibrado, indiferente (Aura decide el overlay).
-  - Tiempos de pantalla/suspension: dejalos como queden tras instalar;
-    son los valores del plan Aura Dynamic (pantalla 10 min CA / 3 min DC,
-    suspension 30 min CA / 15 min DC, hibernacion a los 20 min en DC).
-  Si los cambias aqui, estas editando el plan de Aura.
+  "C:\Program Files\Aura\Aura.exe" uninstall
+  Restaura tu configuracion original desde el snapshot (plan, overlay,
+  brillo y suspension), quita tareas e Inicio y borra la carpeta.
+  --purge-data borra tambien los datos guardados.
 
 QUE HACE AURA
   Gobierna energia y fluidez sin LLM: observa sensores reales y aplica
@@ -90,18 +75,36 @@ QUE HACE AURA
   completa (snapshot). Detalle y cifras en el repositorio (docs/ESTADO.md).
 "@
     Set-Content -Path (Join-Path $staging "LEEME.txt") -Value $leeme -Encoding UTF8
+    # Sincronizar con PRODUCT_VERSION en rust/aura-probe/src/install.rs
+    Set-Content -Path (Join-Path $staging "VERSION.txt") -Value "0.0.1" -Encoding UTF8
+
+    Write-Host "Compilando aura-setup con el payload incrustado..."
+    $env:AURA_PAYLOAD_DIR = (Resolve-Path $staging).Path
+    try {
+        cargo build --release -j 1 --manifest-path "rust\aura-setup\Cargo.toml" --target-dir $targetDir
+        if ($LASTEXITCODE -ne 0) { throw "cargo build aura-setup fallo ($LASTEXITCODE)" }
+    }
+    finally {
+        Remove-Item Env:AURA_PAYLOAD_DIR -ErrorAction SilentlyContinue
+    }
 
     if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
+    $singleExe = Join-Path $staging $singleExeName
+    Copy-Item $setupExe $singleExe -Force
+    Copy-Item $setupExe (Join-Path $OutDir $singleExeName) -Force
+
     $zip = Join-Path $OutDir "Aura-0.0.1-win-x64-rust.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
-    Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $zip
+    Compress-Archive -Path $singleExe -DestinationPath $zip
 
-    $size = (Get-Item $zip).Length
-    $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    Write-Host "ZIP: $zip"
-    Write-Host "Tamano: $size bytes ($([math]::Round($size/1MB,2)) MB; tope 15 MB)"
-    Write-Host "SHA256: $hash"
-    if ($size -gt 15MB) { throw "El ZIP supera los 15 MB ($size bytes)" }
+    $exeSize = (Get-Item $singleExe).Length
+    $exeHash = (Get-FileHash $singleExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $zipSize = (Get-Item $zip).Length
+    Write-Host "EXE unico: $(Join-Path $OutDir $singleExeName)"
+    Write-Host "Tamano exe: $exeSize bytes ($([math]::Round($exeSize/1MB,2)) MB; tope 15 MB)"
+    Write-Host "SHA256 exe: $exeHash"
+    Write-Host "ZIP (mismo exe comprimido): $zip ($zipSize bytes)"
+    if ($exeSize -gt 15MB) { throw "El ejecutable supera los 15 MB ($exeSize bytes)" }
     Write-Host "PAQUETE OK"
 }
 finally {

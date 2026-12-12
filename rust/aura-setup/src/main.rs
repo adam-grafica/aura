@@ -9,7 +9,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aura_probe::install::{
@@ -107,7 +107,18 @@ struct WizardState {
     detected: Detected,
     done_code: Option<i32>,
     tick: u64,
+    payload_root: Option<PathBuf>,
+    source_exe: Option<PathBuf>,
 }
+
+static PAYLOAD_DAEMON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload-Aura.exe"));
+static PAYLOAD_PANEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload-Aura.Panel.exe"));
+static PAYLOAD_ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload-aura.ico"));
+static WIZARD_BMP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/aura-wizard.bmp"));
+static GUIA_MD: &str = include_str!(concat!(env!("OUT_DIR"), "/GUIA-WINDOWS.md"));
+static GUIA_PNG_ENERGIA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/energia-bateria.png"));
+static GUIA_PNG_RECOMENDACIONES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/recomendaciones.png"));
 
 static STATE: OnceLock<Arc<Mutex<WizardState>>> = OnceLock::new();
 static BITMAP_WIZARD: OnceLock<usize> = OnceLock::new();
@@ -372,6 +383,9 @@ unsafe fn draw_text(
     color: COLORREF,
     align: DRAW_TEXT_FORMAT,
 ) {
+    if text.is_empty() {
+        return;
+    }
     let _ = unsafe { SetTextColor(hdc, color) };
     let old = unsafe { SelectObject(hdc, HGDIOBJ(font.0)) };
     let mut buf: Vec<u16> = text.encode_utf16().collect();
@@ -632,7 +646,9 @@ unsafe fn draw_checkbox(
 
 fn load_wizard_bitmap() -> Option<HBITMAP> {
     if let Some(&bits) = BITMAP_WIZARD.get() {
-        return Some(HBITMAP(bits as *mut core::ffi::c_void));
+        if bits != 0 {
+            return Some(HBITMAP(bits as *mut core::ffi::c_void));
+        }
     }
     None
 }
@@ -1263,11 +1279,12 @@ fn start_install(hwnd: HWND) {
         guard.done_code = None;
     }
     let hwnd_bits = hwnd.0 as usize;
+    let (payload_root_opt, source_exe_opt) = {
+        let shared = state();
+        let guard = shared.lock().expect("estado del asistente");
+        (guard.payload_root.clone(), guard.source_exe.clone())
+    };
     std::thread::spawn(move || {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
         let mut raw_args: Vec<String> = vec!["install".to_string()];
         if !toggles.agent {
             raw_args.push("--skip-tasks".to_string());
@@ -1290,7 +1307,12 @@ fn start_install(hwnd: HWND) {
         let options = InstallOptions {
             prefix: default_prefix(),
             data_dir: product_data_dir(),
-            payload_root: Some(exe_dir),
+            payload_root: payload_root_opt.clone().or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+            }),
+            source_exe: source_exe_opt.clone(),
             dry_run: false,
             skip_tasks: !toggles.agent,
             skip_run: !toggles.panel,
@@ -1503,30 +1525,63 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-fn load_wizard_bitmap_value() -> usize {
+/// Extrae el payload incrustado a TEMP y devuelve su raiz. None si este
+/// binario se compilo sin payload (modo carpeta clasico del repo).
+fn extract_payload() -> Option<PathBuf> {
+    if PAYLOAD_DAEMON.is_empty() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("AuraSetup-{}", std::process::id()));
+    let panel_dir = dir.join("panel");
+    let guia_dir = dir.join("guia");
+    std::fs::create_dir_all(&panel_dir).ok()?;
+    std::fs::create_dir_all(&guia_dir).ok()?;
+    std::fs::write(dir.join("Aura.exe"), PAYLOAD_DAEMON).ok()?;
+    std::fs::write(panel_dir.join("Aura.Panel.exe"), PAYLOAD_PANEL).ok()?;
+    if !PAYLOAD_ICON.is_empty() {
+        let _ = std::fs::write(dir.join("aura.ico"), PAYLOAD_ICON);
+    }
+    let _ = std::fs::write(dir.join("aura-wizard.bmp"), WIZARD_BMP);
+    let _ = std::fs::write(guia_dir.join("GUIA-WINDOWS.md"), GUIA_MD);
+    let _ = std::fs::write(guia_dir.join("energia-bateria.png"), GUIA_PNG_ENERGIA);
+    let _ = std::fs::write(
+        guia_dir.join("recomendaciones.png"),
+        GUIA_PNG_RECOMENDACIONES,
+    );
+    Some(dir)
+}
+
+fn load_wizard_bitmap_value(payload_dir: Option<&Path>) -> usize {
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let path = dir.join("aura-wizard.bmp");
-            if path.is_file() {
-                use std::os::windows::ffi::OsStrExt;
-                let wide_path: Vec<u16> = path
-                    .as_os_str()
-                    .encode_wide()
-                    .chain(std::iter::once(0))
-                    .collect();
-                if let Ok(handle) = unsafe {
-                    LoadImageW(
-                        None,
-                        PCWSTR(wide_path.as_ptr()),
-                        IMAGE_BITMAP,
-                        0,
-                        0,
-                        LR_LOADFROMFILE,
-                    )
-                } {
-                    return handle.0 as usize;
-                }
-            }
+            candidates.push(dir.join("aura-wizard.bmp"));
+        }
+    }
+    if let Some(dir) = payload_dir {
+        candidates.push(dir.join("aura-wizard.bmp"));
+    }
+    for path in &candidates {
+        if !path.is_file() {
+            continue;
+        }
+        use std::os::windows::ffi::OsStrExt;
+        let wide_path: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        if let Ok(handle) = unsafe {
+            LoadImageW(
+                None,
+                PCWSTR(wide_path.as_ptr()),
+                IMAGE_BITMAP,
+                0,
+                0,
+                LR_LOADFROMFILE,
+            )
+        } {
+            return handle.0 as usize;
         }
     }
     0
@@ -1545,15 +1600,18 @@ fn main() {
         battery: has_battery_default(&detected) && !has("--skip-battery"),
         guide: !has("--no-guide"),
     };
+    let extracted = extract_payload();
     let wizard = WizardState {
         page: if auto { Page::Progress } else { Page::Welcome },
         toggles,
         detected,
         done_code: None,
         tick: 0,
+        payload_root: extracted.clone(),
+        source_exe: extracted.as_ref().map(|d| d.join("Aura.exe")),
     };
     let _ = STATE.set(Arc::new(Mutex::new(wizard)));
-    let _ = BITMAP_WIZARD.set(load_wizard_bitmap_value());
+    let _ = BITMAP_WIZARD.set(load_wizard_bitmap_value(extracted.as_deref()));
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1586,7 +1644,7 @@ fn main() {
         let hwnd = match CreateWindowExW(
             Default::default(),
             class,
-            w!("Instalacion de Aura"),
+            w!("Instalación de Aura"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

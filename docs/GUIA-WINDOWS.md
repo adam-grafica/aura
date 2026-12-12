@@ -7,6 +7,21 @@ se contradicen y el resultado es peor que con cualquiera de los dos solo.
 Estas son las recomendaciones oficiales para usar Aura, verificadas en esta
 maquina (Dell Latitude 5400, Windows 11):
 
+## Instalacion en 1 archivo (descarga)
+
+Descarga un solo archivo: Aura-0.0.1-win-x64.exe. Doble clic y se abre el
+asistente con la marca de Aura: el trae todo dentro (daemon, panel, icono
+y esta guia con capturas), no necesita descomprimir nada ni internet.
+
+1. Bienvenida: veras tu equipo detectado (CPU, grafica, RAM, red y bateria
+   si es notebook). En una sobremesa sin bateria ese apartado ni aparece.
+2. Componentes: deja todo marcado (agente, panel en Inicio, plan de
+   energia, optimizacion de red, modulo de bateria si aplica, abrir esta
+   guia al terminar) y pulsa Instalar. Windows pedira permiso (UAC).
+3. Al terminar se abre esta guia: aplica los 2 ajustes de la tabla de
+   abajo (Ahorro de bateria en Nunca; modo con bateria en Equilibrado) y
+   listo: Aura ya gobierna solo y su icono queda en tu bandeja.
+
 ## Que poner en Configuracion > Sistema > Energia y bateria
 
 | Ajuste | Recomendado | Por que |
