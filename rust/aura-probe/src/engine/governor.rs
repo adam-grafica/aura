@@ -517,6 +517,10 @@ pub struct Governor<A: PowerActuator = DryRunActuator> {
     last_applied_brightness: Option<i32>,
     last_brightness_change: i128,
     brightness_manual_until: Option<i128>,
+    /// Suelo de brillo adoptado tras una bajada manual: nunca se sube por encima.
+    brightness_manual_floor: Option<i32>,
+    /// Modo en el que se adoptó el suelo; al cambiar de modo, muere.
+    brightness_floor_mode: Option<Mode>,
 
     last_fluidity_level: Fluidity,
     last_decision: Decision,
@@ -553,6 +557,8 @@ impl<A: PowerActuator> Governor<A> {
             last_applied_brightness: None,
             last_brightness_change: i128::MIN,
             brightness_manual_until: None,
+            brightness_manual_floor: None,
+            brightness_floor_mode: None,
             last_fluidity_level: Fluidity::Calm,
             last_decision: Decision::initial(),
         }
@@ -791,41 +797,14 @@ impl<A: PowerActuator> Governor<A> {
     }
 
     /// Ajusta el brillo según el modo, la fuente y la inactividad.
+    ///
+    /// Regla de brillo manual (producto, 2026-12-13): bajar el brillo a mano
+    /// nunca se revierte subiendo — bajar ahorra batería y es lo que el
+    /// usuario pidió, así que se adopta como suelo hasta que cambie el modo.
+    /// Subirlo por encima del objetivo configurado se tolera durante la
+    /// gracia de cesión y después vuelve al objetivo.
     fn update_brightness(&mut self, snapshot: &Sensors, now: i128) -> BrightnessOutcome {
         let current = snapshot.brightness_percent;
-
-        if let Some(until) = self.brightness_manual_until {
-            if now >= until {
-                self.brightness_manual_until = None;
-                if current >= 0 {
-                    self.last_applied_brightness = Some(current);
-                }
-            }
-        }
-
-        let drift = matches!(
-            self.last_applied_brightness,
-            Some(applied) if current >= 0 && (current - applied).abs() > 2
-        );
-        if drift
-            && now.saturating_sub(self.last_brightness_change) > 8_000 * MS_TO_NS
-            && !self.brightness_is_manual(now)
-        {
-            self.brightness_manual_until = Some(now.saturating_add(30 * 60_000 * MS_TO_NS));
-            return BrightnessOutcome {
-                target: None,
-                applied: false,
-                manual: true,
-            };
-        }
-
-        if self.brightness_is_manual(now) {
-            return BrightnessOutcome {
-                target: None,
-                applied: false,
-                manual: true,
-            };
-        }
 
         let mut target = match self.mode {
             Mode::Performance => self.config.ac_brightness,
@@ -846,11 +825,64 @@ impl<A: PowerActuator> Governor<A> {
             target = target.min(self.config.idle_dim_brightness);
         }
 
+        // El suelo manual muere al cambiar de modo: la elección explícita
+        // del usuario (p. ej. Rendimiento) manda sobre el suelo anterior.
+        if self.brightness_floor_mode != Some(self.mode) {
+            self.brightness_manual_floor = None;
+            self.brightness_floor_mode = None;
+        }
+
+        if let Some(until) = self.brightness_manual_until {
+            if now >= until {
+                self.brightness_manual_until = None;
+                if current >= 0 {
+                    self.last_applied_brightness = Some(current);
+                }
+            }
+        }
+
+        let drift = matches!(
+            self.last_applied_brightness,
+            Some(applied) if current >= 0 && (current - applied).abs() > 2
+        );
+        if drift && now.saturating_sub(self.last_brightness_change) > 8_000 * MS_TO_NS {
+            self.last_applied_brightness = Some(current);
+            self.last_brightness_change = now;
+            if current < target {
+                self.brightness_manual_floor = Some(current);
+                self.brightness_floor_mode = Some(self.mode);
+                self.brightness_manual_until = None;
+            } else {
+                self.brightness_manual_floor = None;
+                self.brightness_floor_mode = None;
+                self.brightness_manual_until = Some(now.saturating_add(30 * 60_000 * MS_TO_NS));
+            }
+            return BrightnessOutcome {
+                target: None,
+                applied: false,
+                manual: true,
+            };
+        }
+
+        if self.brightness_is_manual(now) {
+            return BrightnessOutcome {
+                target: None,
+                applied: false,
+                manual: true,
+            };
+        }
+
+        if let Some(floor) = self.brightness_manual_floor {
+            target = target.min(floor);
+        }
+        let manual = self.brightness_manual_floor.is_some();
+
         if self.last_applied_brightness == Some(target) {
+            self.last_applied_brightness = Some(target);
             return BrightnessOutcome {
                 target: Some(target),
                 applied: false,
-                manual: false,
+                manual,
             };
         }
 
@@ -861,7 +893,7 @@ impl<A: PowerActuator> Governor<A> {
         BrightnessOutcome {
             target: Some(target),
             applied: true,
-            manual: false,
+            manual,
         }
     }
 
@@ -924,7 +956,7 @@ pub const SAMPLER_INTERVAL_MS: u64 = 2_000;
 /// Utilidades de prueba: sensores y configuración mínimos y deterministas.
 #[cfg(test)]
 mod tests {
-    use super::{Decision, Fluidity, Governor, PowerProfile};
+    use super::{Decision, Fluidity, Governor, Mode, PowerProfile};
     use crate::corpus::Config;
     use crate::snapshot::{Sensors, Source};
 
@@ -1091,6 +1123,94 @@ mod tests {
         let d = gov.tick(&s, 100);
         // En AC el brillo de reposo no se aplica: queda el de AC.
         assert_eq!(d.brightness_target, Some(90));
+    }
+
+    fn battery_config() -> Config {
+        Config {
+            ac_brightness: 90,
+            dc_brightness: 55,
+            ..Default::default()
+        }
+    }
+
+    fn battery_sensors(brightness: i32) -> Sensors {
+        let mut s = base_sensors();
+        s.source = Some(Source::Battery);
+        s.battery_percent = 80;
+        s.brightness_percent = brightness;
+        s
+    }
+
+    fn brightness_calls(d: &Decision) -> Vec<&str> {
+        d.actuator_calls
+            .iter()
+            .map(String::as_str)
+            .filter(|c| c.starts_with("brightness:"))
+            .collect()
+    }
+
+    #[test]
+    fn manual_lower_is_never_raised_back() {
+        const S: i128 = 1_000_000_000;
+        let mut gov = Governor::new(battery_config());
+        let d0 = gov.tick(&battery_sensors(55), 0);
+        assert_eq!(brightness_calls(&d0), vec!["brightness:55"]);
+        // El usuario baja a 30 (oscuridad): se adopta y no se aplica nada.
+        let d1 = gov.tick(&battery_sensors(30), 10 * S);
+        assert!(d1.brightness_manual && !d1.brightness_applied);
+        assert!(brightness_calls(&d1).is_empty());
+        // Muy pasado el antiguo plazo de cesión (30 min): sigue sin subir.
+        let d2 = gov.tick(&battery_sensors(30), (10 + 31 * 60) * S);
+        assert_eq!(d2.brightness_target, Some(30));
+        assert!(d2.brightness_manual && !d2.brightness_applied);
+        assert!(brightness_calls(&d2).is_empty());
+        let d3 = gov.tick(&battery_sensors(30), 3 * 3600 * S);
+        assert_eq!(d3.brightness_target, Some(30));
+        assert!(brightness_calls(&d3).is_empty());
+    }
+
+    #[test]
+    fn manual_lower_then_raise_still_below_target_updates_floor() {
+        const S: i128 = 1_000_000_000;
+        let mut gov = Governor::new(battery_config());
+        gov.tick(&battery_sensors(55), 0);
+        gov.tick(&battery_sensors(30), 10 * S);
+        // Sube a 40 (aún bajo el objetivo 55): el suelo se mueve a 40.
+        let d = gov.tick(&battery_sensors(40), 20 * S);
+        assert!(d.brightness_manual && !d.brightness_applied);
+        let later = gov.tick(&battery_sensors(40), (20 + 31 * 60) * S);
+        assert_eq!(later.brightness_target, Some(40));
+        assert!(brightness_calls(&later).is_empty());
+    }
+
+    #[test]
+    fn manual_raise_above_target_keeps_grace_then_returns() {
+        const S: i128 = 1_000_000_000;
+        let mut gov = Governor::new(battery_config());
+        gov.tick(&battery_sensors(55), 0);
+        // Sube a 80: se tolera durante la cesión, sin aplicar.
+        let d1 = gov.tick(&battery_sensors(80), 10 * S);
+        assert!(d1.brightness_manual && !d1.brightness_applied);
+        let d2 = gov.tick(&battery_sensors(80), (10 + 29 * 60) * S);
+        assert!(d2.brightness_manual && !d2.brightness_applied);
+        assert!(brightness_calls(&d2).is_empty());
+        // Pasada la gracia, vuelve al objetivo de batería.
+        let d3 = gov.tick(&battery_sensors(80), (10 + 31 * 60) * S);
+        assert_eq!(d3.brightness_target, Some(55));
+        assert!(d3.brightness_applied);
+        assert_eq!(brightness_calls(&d3), vec!["brightness:55"]);
+    }
+
+    #[test]
+    fn manual_floor_dies_when_mode_changes() {
+        const S: i128 = 1_000_000_000;
+        let mut gov = Governor::new(battery_config());
+        gov.tick(&battery_sensors(55), 0);
+        gov.tick(&battery_sensors(30), 10 * S);
+        gov.set_mode(Mode::Performance);
+        let d = gov.tick(&battery_sensors(30), 20 * S);
+        assert_eq!(d.brightness_target, Some(90));
+        assert_eq!(brightness_calls(&d), vec!["brightness:90"]);
     }
 
     #[test]

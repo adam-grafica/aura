@@ -179,6 +179,7 @@ etiqueta `vX.Y.Z` compila el paquete y publica el exe, el zip y `latest.json`
 
 ## Estado del proyecto
 
+- **v0.0.2** — el brillo manual se respeta: bajarlo a mano nunca se revierte (ahorra batería); subirlo por encima del objetivo se tolera un rato y luego vuelve al objetivo.
 - **v0.0.1** — primera release pública: daemon gobernando, panel en bandeja con
   estimador de autonomía por pendiente real, instalador autocontenido con guía
   integrada y canal de actualizaciones por GitHub Releases.

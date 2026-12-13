@@ -1339,7 +1339,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.1"))
+                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.2"))
         );
         assert!(update_status_text(&model).contains("Sin comprobar"));
         model.update_checked = true;
@@ -1359,7 +1359,7 @@ mod tests {
         assert!(footer_status_text(&model).contains("0.0.2"));
         model.update = None;
         let texto = footer_status_text(&model);
-        assert!(texto.contains("Aura v0.0.1"), "pie: {texto}");
+        assert!(texto.contains("Aura v0.0.2"), "pie: {texto}");
         assert!(texto.contains("Daemon conectado"), "pie: {texto}");
     }
 
