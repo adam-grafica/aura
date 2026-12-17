@@ -44,7 +44,7 @@ const BALANCED_SCHEME: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 ///
 /// Hibernate y Standby viven bajo `Sleep`; Video y `AdaptiveBrightness`, bajo `Video`,
 /// mismo agrupamiento que `PowerSettingIds` del oráculo .NET.
-mod power_ids {
+pub(crate) mod power_ids {
     pub const SUB_SLEEP: &str = "238c9fa8-0aad-41ed-83f4-97be242c8f20";
     pub const SUB_VIDEO: &str = "7516b95f-f776-4464-8c53-06167f40cc99";
 

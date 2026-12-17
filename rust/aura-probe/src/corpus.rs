@@ -58,6 +58,8 @@ pub struct Config {
     pub pressure_enter_dwell_ms: i128,
     /// Calma sostenida para soltar, en segundos.
     pub pressure_release_dwell_ms: i128,
+    /// Trabajo autonomo: pantalla/suspension/hibernacion nunca (CA y CC).
+    pub autonomous_work: bool,
     /// Hash de la configuración incrustada, tal cual el oráculo.
     pub config_hash: String,
 }
@@ -87,6 +89,7 @@ impl Default for Config {
             pressure_critical_dpc_percent: 12.0,
             pressure_enter_dwell_ms: 3_000,
             pressure_release_dwell_ms: 15_000,
+            autonomous_work: false,
             config_hash: String::new(),
         }
     }

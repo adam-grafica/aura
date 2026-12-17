@@ -579,7 +579,6 @@ pub fn settings_lines(model: &PanelModel) -> Vec<(String, String)> {
     let mut lines = vec![
         ("Version instalada".to_string(), version),
         ("Actualizaciones".to_string(), update_status_text(model)),
-        ("Canal".to_string(), "GitHub Releases".to_string()),
     ];
     if model.config_lines.is_empty() {
         lines.push(("Parametros".to_string(), "config.json no leido".to_string()));
@@ -599,6 +598,15 @@ pub fn refresh_config_lines(model: &mut PanelModel) {
         _ => "Por encima de lo normal",
     };
     model.config_lines = vec![
+        (
+            "Trabajo autónomo".to_string(),
+            if cfg.autonomous_work {
+                "Activado (clic)"
+            } else {
+                "Desactivado (clic)"
+            }
+            .to_string(),
+        ),
         (
             "Brillo CA / bateria".to_string(),
             format!("{} % / {} %", cfg.ac_brightness, cfg.dc_brightness),
@@ -621,10 +629,6 @@ pub fn refresh_config_lines(model: &mut PanelModel) {
             format!("{} %", cfg.battery_critical_percent),
         ),
         ("Impulso primer plano".to_string(), boost.to_string()),
-        (
-            "Reposo tras".to_string(),
-            format!("{} s", cfg.idle_dim_after_ms / 1000),
-        ),
     ];
 }
 
@@ -636,7 +640,7 @@ pub fn ensure_config_file() -> std::path::PathBuf {
     if !path.is_file() {
         let cfg = aura_probe::corpus::Config::default();
         let text = format!(
-            "{{\"acBrightness\":{},\"dcBrightness\":{},\"enableEcoQos\":{},\"foregroundBoost\":\"{}\",\"batteryEcoPercent\":{},\"batteryCriticalPercent\":{}}}",
+            "{{\"acBrightness\":{},\"dcBrightness\":{},\"enableEcoQos\":{},\"foregroundBoost\":\"{}\",\"batteryEcoPercent\":{},\"batteryCriticalPercent\":{},\"autonomousWork\":false}}",
             cfg.ac_brightness,
             cfg.dc_brightness,
             cfg.enable_eco_qos,
@@ -650,6 +654,44 @@ pub fn ensure_config_file() -> std::path::PathBuf {
         let _ = std::fs::write(&path, text);
     }
     path
+}
+/// Pone `autonomousWork` en el texto JSON de config (reemplaza o inserta).
+fn set_autonomous_in_text(text: &str, enabled: bool) -> String {
+    let value = if enabled { "true" } else { "false" };
+    if let Some(pos) = text.find("\"autonomousWork\"") {
+        let after = &text[pos..];
+        if let Some(colon) = after.find(':') {
+            let val_start = pos + colon + 1;
+            let val_end = text[val_start..]
+                .find([',', '}'])
+                .map_or(text.len(), |i| val_start + i);
+            let mut out = String::with_capacity(text.len() + 8);
+            out.push_str(&text[..val_start]);
+            out.push_str(value);
+            out.push_str(&text[val_end..]);
+            return out;
+        }
+    }
+    let trimmed = text.trim_end();
+    let body = trimmed.strip_suffix('}').unwrap_or(trimmed);
+    let sep = if body.trim_end().ends_with('{') {
+        ""
+    } else {
+        ","
+    };
+    format!("{body}{sep}\"autonomousWork\":{value}}}\n")
+}
+
+/// Alterna el trabajo autonomo en config.json; devuelve el nuevo estado.
+/// El daemon lo recoge en su siguiente reconciliacion (<=60 s).
+pub fn toggle_autonomous_work() -> bool {
+    let path = ensure_config_file();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let data_dir = aura_probe::daemon::default_data_dir();
+    let current = aura_probe::daemon::config_store::load(&data_dir).autonomous_work;
+    let next = !current;
+    let _ = std::fs::write(&path, set_autonomous_in_text(&text, next));
+    next
 }
 
 /// Abre config.json en el Bloc de notas para editar los parametros.
@@ -1095,7 +1137,8 @@ mod tests {
         ACCENT, BAD, PanelModel, Screen, WARN, estimate_hours, fluidity_label, footer_status_text,
         format_duration, format_hours, header_texts, is_newer, parse_manifest, projected_hours,
         push_battery_sample, push_cpu_history, push_discharge_ema, ring_color, screen_lines,
-        settings_lines, slope_hours, state_file_json, update_status_text, uptime_line, watts,
+        set_autonomous_in_text, settings_lines, slope_hours, state_file_json, update_status_text,
+        uptime_line, watts,
     };
     use aura_probe::corpus::Mode;
     use aura_probe::daemon::protocol::Status;
@@ -1333,13 +1376,29 @@ mod tests {
     }
 
     #[test]
+    fn set_autonomous_in_text_replaces_or_inserts() {
+        assert_eq!(
+            set_autonomous_in_text("{\"autonomousWork\":false,\"a\":1}", true),
+            "{\"autonomousWork\":true,\"a\":1}"
+        );
+        assert_eq!(
+            set_autonomous_in_text("{}", true),
+            "{\"autonomousWork\":true}\n"
+        );
+        assert_eq!(
+            set_autonomous_in_text("{\"a\":1}", false),
+            "{\"a\":1,\"autonomousWork\":false}\n"
+        );
+    }
+
+    #[test]
     fn settings_lines_show_version_and_update_state() {
         let mut model = model_with(Screen::Ajustes);
         let lines = settings_lines(&model);
         assert!(
             lines
                 .iter()
-                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.2"))
+                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.3"))
         );
         assert!(update_status_text(&model).contains("Sin comprobar"));
         model.update_checked = true;
@@ -1359,7 +1418,7 @@ mod tests {
         assert!(footer_status_text(&model).contains("0.0.2"));
         model.update = None;
         let texto = footer_status_text(&model);
-        assert!(texto.contains("Aura v0.0.2"), "pie: {texto}");
+        assert!(texto.contains("Aura v0.0.3"), "pie: {texto}");
         assert!(texto.contains("Daemon conectado"), "pie: {texto}");
     }
 

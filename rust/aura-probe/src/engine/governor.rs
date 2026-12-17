@@ -577,6 +577,11 @@ impl<A: PowerActuator> Governor<A> {
             self.force_apply = true;
         }
     }
+    /// Activa o desactiva el trabajo autonomo en caliente (lo recarga el
+    /// sampler desde config.json): sin atenuacion por reposo ni hibernacion.
+    pub fn set_autonomous_work(&mut self, enabled: bool) {
+        self.config.autonomous_work = enabled;
+    }
 
     /// Última decisión publicada.
     #[must_use]
@@ -618,10 +623,11 @@ impl<A: PowerActuator> Governor<A> {
             return decision;
         }
 
-        let hibernate = matches!(
-            snapshot.battery_percent,
-            b if b >= 0 && b <= self.config.battery_critical_percent
-        );
+        let hibernate = !self.config.autonomous_work
+            && matches!(
+                snapshot.battery_percent,
+                b if b >= 0 && b <= self.config.battery_critical_percent
+            );
 
         let level = self
             .guard
@@ -819,6 +825,7 @@ impl<A: PowerActuator> Governor<A> {
         };
 
         if snapshot.source == Some(Source::Battery)
+            && !self.config.autonomous_work
             && snapshot.idle_seconds * 1000.0 >= self.config.idle_dim_after_ms as f64
             && self.mode != Mode::Performance
         {
@@ -1123,6 +1130,27 @@ mod tests {
         let d = gov.tick(&s, 100);
         // En AC el brillo de reposo no se aplica: queda el de AC.
         assert_eq!(d.brightness_target, Some(90));
+    }
+
+    #[test]
+    fn autonomous_work_skips_idle_dim_and_hibernate() {
+        let config = Config {
+            autonomous_work: true,
+            dc_brightness: 55,
+            idle_dim_brightness: 30,
+            idle_dim_after_ms: 120_000,
+            battery_critical_percent: 5,
+            ..Default::default()
+        };
+        let mut gov = Governor::new(config);
+        let mut s = base_sensors();
+        s.source = Some(Source::Battery);
+        s.battery_percent = 3;
+        s.idle_seconds = 300.0;
+        s.brightness_percent = -1;
+        let d = gov.tick(&s, 100);
+        assert!(!d.hibernate_requested);
+        assert_eq!(d.brightness_target, Some(55));
     }
 
     fn battery_config() -> Config {

@@ -47,7 +47,7 @@ impl Sampler {
     /// Arranca el hilo de muestreo con una cadencia dada, en milisegundos.
     #[must_use]
     pub fn start_with(config: &Config, interval_ms: u64) -> Self {
-        Self::start_with_governor(Governor::new(config.clone()), interval_ms, None)
+        Self::start_with_governor(Governor::new(config.clone()), interval_ms, None, None)
     }
 
     /// Arranca el hilo con un gobernador ya construido y un modo compartido opcional.
@@ -59,6 +59,7 @@ impl Sampler {
         mut governor: Governor<A>,
         interval_ms: u64,
         shared_mode: Option<Arc<Mutex<Mode>>>,
+        shared_autonomous: Option<Arc<Mutex<bool>>>,
     ) -> Self {
         let state = Arc::new(Mutex::new(SampledState::default()));
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
@@ -86,6 +87,11 @@ impl Sampler {
                 if let Some(shared) = &shared_mode {
                     if let Ok(mode) = shared.lock() {
                         governor.set_mode(*mode);
+                    }
+                }
+                if let Some(shared) = &shared_autonomous {
+                    if let Ok(enabled) = shared.lock() {
+                        governor.set_autonomous_work(*enabled);
                     }
                 }
 

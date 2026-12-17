@@ -7,8 +7,8 @@
 #      (daemon, panel, icono, guia con capturas e imagen del asistente)
 #      queda incrustado en el binario via build.rs.
 #   4. Entregables:
-#      - artifacts\dist\Aura-0.0.2-win-x64.exe   (el instalador unico)
-#      - artifacts\dist\Aura-0.0.2-win-x64-rust.zip (ese mismo exe comprimido)
+#      - artifacts\dist\Aura-0.0.3-win-x64.exe   (el instalador unico)
+#      - artifacts\dist\Aura-0.0.3-win-x64-rust.zip (ese mismo exe comprimido)
 #
 # Uso: pwsh -File scripts\build-package.ps1 [-OutDir artifacts\dist]
 param(
@@ -22,7 +22,7 @@ $targetDir = Join-Path $root "artifacts\cargo-target-r7"
 $probeExe = Join-Path $targetDir "release\aura-probe.exe"
 $panelExe = Join-Path $targetDir "release\aura-panel.exe"
 $setupExe = Join-Path $targetDir "release\aura-setup.exe"
-$singleExeName = "Aura-0.0.2-win-x64.exe"
+$singleExeName = "Aura-0.0.3-win-x64.exe"
 
 Push-Location $root
 try {
@@ -58,10 +58,10 @@ try {
     Write-Host "Guia PDF generada: $($pdfGuia.Length) bytes"
 
     $leeme = @"
-Aura 0.0.2 (Rust) - Windows 11 x64 - Instalador en 1 solo archivo
+Aura 0.0.3 (Rust) - Windows 11 x64 - Instalador en 1 solo archivo
 
 INSTALAR (1 solo archivo, sin descomprimir nada)
-  1. Doble clic en Aura-0.0.2-win-x64.exe
+  1. Doble clic en Aura-0.0.3-win-x64.exe
   2. Sigue el asistente: tu equipo ya viene detectado (CPU, grafica, RAM,
      red y bateria si es notebook; en una sobremesa el apartado de bateria
      se omite solo). Deja marcados los componentes y pulsa Instalar.
@@ -88,7 +88,7 @@ QUE HACE AURA
 "@
     Set-Content -Path (Join-Path $staging "LEEME.txt") -Value $leeme -Encoding UTF8
     # Sincronizar con PRODUCT_VERSION en rust/aura-probe/src/install.rs
-    Set-Content -Path (Join-Path $staging "VERSION.txt") -Value "0.0.2" -Encoding UTF8
+    Set-Content -Path (Join-Path $staging "VERSION.txt") -Value "0.0.3" -Encoding UTF8
 
     Write-Host "Compilando aura-setup con el payload incrustado..."
     $env:AURA_PAYLOAD_DIR = (Resolve-Path $staging).Path
@@ -105,7 +105,7 @@ QUE HACE AURA
     Copy-Item $setupExe $singleExe -Force
     Copy-Item $setupExe (Join-Path $OutDir $singleExeName) -Force
 
-    $zip = Join-Path $OutDir "Aura-0.0.2-win-x64-rust.zip"
+    $zip = Join-Path $OutDir "Aura-0.0.3-win-x64-rust.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path $singleExe -DestinationPath $zip
 

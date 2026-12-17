@@ -84,6 +84,7 @@ pub fn parse_config(text: &str, defaults: Config) -> Config {
         ),
         pressure_enter_dwell_ms: dur("pressureEnterDwell", defaults.pressure_enter_dwell_ms),
         pressure_release_dwell_ms: dur("pressureReleaseDwell", defaults.pressure_release_dwell_ms),
+        autonomous_work: bool_of(text, "autonomousWork").unwrap_or(defaults.autonomous_work),
         config_hash: defaults.config_hash,
     }
 }
@@ -92,6 +93,16 @@ pub fn parse_config(text: &str, defaults: Config) -> Config {
 mod tests {
     use super::{load, parse_config};
     use crate::corpus::Config;
+
+    #[test]
+    fn autonomous_work_parses_and_defaults_false() {
+        let on = parse_config(r#"{"autonomousWork":true}"#, Config::default());
+        assert!(on.autonomous_work);
+        let off = parse_config(r#"{"autonomousWork":false}"#, Config::default());
+        assert!(!off.autonomous_work);
+        let absent = parse_config(r#"{"dcBrightness":33}"#, Config::default());
+        assert!(!absent.autonomous_work);
+    }
 
     #[test]
     fn full_override_applies() {

@@ -9,6 +9,7 @@
 //!
 //! Estos módulos usan FFI: el `unsafe` se concentra aquí y se documenta con `// SAFETY:`.
 
+pub mod autonomous;
 pub mod boost;
 pub mod brightness;
 pub mod eco_qos;

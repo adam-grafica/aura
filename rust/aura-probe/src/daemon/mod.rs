@@ -204,9 +204,14 @@ fn run_inner<A: PowerActuator + 'static>(
     if config_store::config_path(&options.data_dir).is_file() {
         journal.write("Configuracion de usuario cargada (config.json).");
     }
+    let autonomous = Arc::new(Mutex::new(user_config.autonomous_work));
     let governor = Governor::with_actuator(user_config, actuator);
-    let mut sampler =
-        Sampler::start_with_governor(governor, SAMPLER_INTERVAL_MS, Some(Arc::clone(&mode)));
+    let mut sampler = Sampler::start_with_governor(
+        governor,
+        SAMPLER_INTERVAL_MS,
+        Some(Arc::clone(&mode)),
+        Some(Arc::clone(&autonomous)),
+    );
     let state = sampler.handle();
 
     let started = Instant::now();
@@ -289,6 +294,25 @@ fn run_inner<A: PowerActuator + 'static>(
                     }
                 }
                 enforce_overlay(&state, &journal);
+                // Trabajo autonomo: recarga config.json (<=60 s tras el
+                // toggle del panel) y aplica/restaura los timeouts.
+                let enabled = config_store::load(&options.data_dir).autonomous_work;
+                if let Ok(mut slot) = autonomous.lock() {
+                    *slot = enabled;
+                }
+                match crate::actuators::autonomous::enforce(
+                    &options.data_dir,
+                    enabled,
+                    aura_plan.as_ref(),
+                ) {
+                    Ok(true) => journal.write(if enabled {
+                        "Trabajo autonomo activado: pantalla, suspension e hibernacion nunca (CA y CC)."
+                    } else {
+                        "Trabajo autonomo desactivado: timeouts restaurados."
+                    }),
+                    Ok(false) => {}
+                    Err(error) => journal.write(&format!("Trabajo autonomo: {error}")),
+                }
             }
         }
 

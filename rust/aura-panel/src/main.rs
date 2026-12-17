@@ -26,8 +26,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN,
-    LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
+    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, FrameRect, HBRUSH, HDC, HFONT, HGDIOBJ,
+    HPEN, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
     ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -281,6 +281,7 @@ struct Layout {
     tabs: [RECT; 4],
     settings_check: RECT,
     settings_edit: RECT,
+    settings_toggle: RECT,
     spark: RECT,
     footer: RECT,
 }
@@ -381,6 +382,13 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         bottom: btn_y + btn_h,
     };
 
+    let settings_toggle = RECT {
+        left: detail.left + scale(14, dpi),
+        top: tab_y + tab_h + scale(10, dpi) + scale(26, dpi) * 2,
+        right: detail.right - scale(14, dpi),
+        bottom: tab_y + tab_h + scale(10, dpi) + scale(26, dpi) * 3,
+    };
+
     Layout {
         header,
         ring,
@@ -390,6 +398,7 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         tabs,
         settings_check,
         settings_edit,
+        settings_toggle,
         spark,
         footer,
     }
@@ -729,6 +738,9 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                 DT_RIGHT,
             )
         };
+        if model.screen == Screen::Ajustes && label == "Trabajo autónomo" {
+            let _ = unsafe { FrameRect(memdc, &row, assets.brush_accent()) };
+        }
         y = row.bottom;
     }
     if model.screen == Screen::Ajustes {
@@ -1087,6 +1099,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     return LRESULT(0);
                 }
                 if model_now.screen == Screen::Ajustes {
+                    if rect_contains(&layout.settings_toggle, x, y) {
+                        state::toggle_autonomous_work();
+                        if let Some(shared) = shared() {
+                            if let Ok(mut model) = shared.lock() {
+                                state::refresh_config_lines(&mut model);
+                            }
+                        }
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
                     if rect_contains(&layout.settings_check, x, y) {
                         if let Some(info) = &model_now.update {
                             open_external(&info.url);
