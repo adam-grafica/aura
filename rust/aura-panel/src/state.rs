@@ -659,8 +659,48 @@ pub fn ensure_config_file() -> std::path::PathBuf {
     }
     path
 }
+/// Pone una clave booleana o numerica en el texto JSON de config.
+fn set_bool_in_text(text: &str, key: &str, enabled: bool) -> String {
+    set_value_in_text(text, key, if enabled { "true" } else { "false" })
+}
+
+fn set_num_in_text(text: &str, key: &str, value: i32) -> String {
+    set_value_in_text(text, key, &value.to_string())
+}
+
+fn set_value_in_text(text: &str, key: &str, value: &str) -> String {
+    let needle = format!("\"{key}\"");
+    if let Some(pos) = text.find(&needle) {
+        let after = &text[pos..];
+        if let Some(colon) = after.find(':') {
+            let val_start = pos + colon + 1;
+            let val_end = text[val_start..]
+                .find([',', '}'])
+                .map_or(text.len(), |i| val_start + i);
+            let mut out = String::with_capacity(text.len() + 16);
+            out.push_str(&text[..val_start]);
+            out.push_str(value);
+            out.push_str(&text[val_end..]);
+            return out;
+        }
+    }
+    let trimmed = text.trim_end();
+    let body = trimmed.strip_suffix('}').unwrap_or(trimmed);
+    let sep = if body.trim_end().ends_with('{') {
+        ""
+    } else {
+        ","
+    };
+    format!("{body}{sep}\"{key}\":{value}}}\n")
+}
+
 /// Pone `autonomousWork` en el texto JSON de config (reemplaza o inserta).
 fn set_autonomous_in_text(text: &str, enabled: bool) -> String {
+    set_bool_in_text(text, "autonomousWork", enabled)
+}
+
+#[allow(dead_code)]
+fn set_autonomous_in_text_old(text: &str, enabled: bool) -> String {
     let value = if enabled { "true" } else { "false" };
     if let Some(pos) = text.find("\"autonomousWork\"") {
         let after = &text[pos..];
@@ -698,10 +738,45 @@ pub fn toggle_autonomous_work() -> bool {
     next
 }
 
-/// Abre config.json en el Bloc de notas para editar los parametros.
-pub fn open_config_in_notepad() {
+/// Alterna EcoQoS de fondo en config.json; devuelve el nuevo estado.
+pub fn toggle_eco_qos() -> bool {
     let path = ensure_config_file();
-    let _ = std::process::Command::new("notepad.exe").arg(&path).spawn();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let data_dir = aura_probe::daemon::default_data_dir();
+    let current = aura_probe::daemon::config_store::load(&data_dir).enable_eco_qos;
+    let next = !current;
+    let _ = std::fs::write(&path, set_bool_in_text(&text, "enableEcoQos", next));
+    next
+}
+
+/// Ajusta un brillo (CA o bateria) en pasos de 5, entre 10 y 100.
+pub fn adjust_brightness(ac: bool, delta: i32) {
+    let path = ensure_config_file();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let data_dir = aura_probe::daemon::default_data_dir();
+    let cfg = aura_probe::daemon::config_store::load(&data_dir);
+    let (key, current) = if ac {
+        ("acBrightness", cfg.ac_brightness)
+    } else {
+        ("dcBrightness", cfg.dc_brightness)
+    };
+    let next = (current + delta).clamp(10, 100);
+    let _ = std::fs::write(&path, set_num_in_text(&text, key, next));
+}
+
+/// Restablece los parametros principales a los valores por defecto
+/// (conserva autonomousWork y el resto de claves avanzadas).
+pub fn reset_config_defaults() {
+    let path = ensure_config_file();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let cfg = aura_probe::corpus::Config::default();
+    let mut out = text;
+    out = set_num_in_text(&out, "acBrightness", cfg.ac_brightness);
+    out = set_num_in_text(&out, "dcBrightness", cfg.dc_brightness);
+    out = set_bool_in_text(&out, "enableEcoQos", cfg.enable_eco_qos);
+    out = set_num_in_text(&out, "batteryEcoPercent", cfg.battery_eco_percent);
+    out = set_num_in_text(&out, "batteryCriticalPercent", cfg.battery_critical_percent);
+    let _ = std::fs::write(&path, out);
 }
 
 /// Filas etiqueta/valor de la pantalla visible. Puro y probado: la ventana
@@ -1403,7 +1478,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.4"))
+                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.5"))
         );
         assert!(update_status_text(&model).contains("Sin comprobar"));
         model.update_checked = true;
@@ -1423,7 +1498,7 @@ mod tests {
         assert!(footer_status_text(&model).contains("0.0.2"));
         model.update = None;
         let texto = footer_status_text(&model);
-        assert!(texto.contains("Aura v0.0.4"), "pie: {texto}");
+        assert!(texto.contains("Aura v0.0.5"), "pie: {texto}");
         assert!(texto.contains("Daemon conectado"), "pie: {texto}");
     }
 

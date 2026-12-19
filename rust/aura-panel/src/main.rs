@@ -294,6 +294,8 @@ struct Layout {
     settings_check: RECT,
     settings_edit: RECT,
     settings_toggle: RECT,
+    settings_steppers: [RECT; 1],
+    settings_eco: RECT,
     spark: RECT,
     footer: RECT,
 }
@@ -400,6 +402,20 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         right: detail.right - scale(14, dpi),
         bottom: tab_y + tab_h + scale(10, dpi) + scale(26, dpi) * 3,
     };
+    let value_x =
+        detail.left + scale(14, dpi) + (detail.right - detail.left - scale(28, dpi)) * 2 / 5;
+    let settings_steppers = [RECT {
+        left: value_x,
+        top: settings_toggle.bottom,
+        right: detail.right - scale(14, dpi),
+        bottom: settings_toggle.bottom + scale(26, dpi),
+    }];
+    let settings_eco = RECT {
+        left: detail.left + scale(14, dpi),
+        top: settings_steppers[0].bottom,
+        right: detail.right - scale(14, dpi),
+        bottom: settings_steppers[0].bottom + scale(26, dpi),
+    };
 
     Layout {
         header,
@@ -411,6 +427,8 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         settings_check,
         settings_edit,
         settings_toggle,
+        settings_steppers,
+        settings_eco,
         spark,
         footer,
     }
@@ -472,8 +490,8 @@ unsafe fn restore_objects(hdc: HDC, old: (HGDIOBJ, HGDIOBJ)) {
 /// Toggle estilo macOS: riel redondeado (azul si on, gris si off) con
 /// perilla blanca al extremo, dentro del rect de la fila.
 unsafe fn draw_switch(memdc: HDC, rect: RECT, on: bool, dpi: u32, assets: &Assets) {
-    let tw = scale(52, dpi);
-    let th = scale(30, dpi);
+    let tw = scale(44, dpi);
+    let th = scale(24, dpi);
     let left = rect.right - tw - scale(4, dpi);
     let top = rect.top + (rect.bottom - rect.top - th) / 2;
     let rail = RECT {
@@ -785,21 +803,56 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                 DT_LEFT,
             )
         };
-        unsafe {
-            draw_text(
-                memdc,
-                &value,
-                value_rect,
-                assets.font_body(),
-                value_color,
-                DT_RIGHT,
-            )
-        };
+        if label != "Mantener activo siempre"
+            && label != "EcoQoS de fondo"
+            && label != "Brillo CA / bateria"
+        {
+            unsafe {
+                draw_text(
+                    memdc,
+                    &value,
+                    value_rect,
+                    assets.font_body(),
+                    value_color,
+                    DT_RIGHT,
+                )
+            };
+        }
         if model.screen == Screen::Ajustes && label == "Mantener activo siempre" {
             unsafe { draw_switch(memdc, row, model.autonomous_on, dpi, &assets) };
         }
         y = row.bottom;
     }
+    if model.screen == Screen::Ajustes {
+        for (step, rect) in layout.settings_steppers.iter().enumerate() {
+            let text = if step == 0 {
+                format!(
+                    "−  {}  +",
+                    model
+                        .config_lines
+                        .get(1)
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("—")
+                )
+            } else {
+                "−  +".to_string()
+            };
+            unsafe { draw_text(memdc, &text, *rect, assets.font_semi(), FG, DT_RIGHT) };
+        }
+        unsafe {
+            draw_switch(
+                memdc,
+                layout.settings_eco,
+                model
+                    .config_lines
+                    .get(2)
+                    .is_some_and(|(_, v)| v == "Activado"),
+                dpi,
+                &assets,
+            )
+        };
+    }
+
     if model.screen == Screen::Ajustes {
         let check_label = if let Some(info) = &model.update {
             format!("Descargar {}", info.version)
@@ -832,7 +885,7 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
         unsafe {
             draw_text(
                 memdc,
-                "Editar config.json",
+                "Restablecer valores",
                 layout.settings_edit,
                 assets.font_semi(),
                 FG,
@@ -1166,6 +1219,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         invalidate(hwnd);
                         return LRESULT(0);
                     }
+                    for (step, rect) in layout.settings_steppers.iter().enumerate() {
+                        if rect_contains(rect, x, y) {
+                            let third = (rect.right - rect.left) / 3;
+                            if x >= rect.left + third && x < rect.right - third {
+                                return LRESULT(0);
+                            }
+                            let delta = if x < rect.left + third { -5 } else { 5 };
+                            state::adjust_brightness(step == 0, delta);
+                            if let Some(shared) = shared() {
+                                if let Ok(mut model) = shared.lock() {
+                                    state::refresh_config_lines(&mut model);
+                                }
+                            }
+                            invalidate(hwnd);
+                            return LRESULT(0);
+                        }
+                    }
+                    if rect_contains(&layout.settings_eco, x, y) {
+                        state::toggle_eco_qos();
+                        if let Some(shared) = shared() {
+                            if let Ok(mut model) = shared.lock() {
+                                state::refresh_config_lines(&mut model);
+                            }
+                        }
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
                     if rect_contains(&layout.settings_check, x, y) {
                         if let Some(info) = &model_now.update {
                             open_external(&info.url);
@@ -1176,7 +1256,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return LRESULT(0);
                     }
                     if rect_contains(&layout.settings_edit, x, y) {
-                        state::open_config_in_notepad();
+                        state::reset_config_defaults();
                         return LRESULT(0);
                     }
                 }

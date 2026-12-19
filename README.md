@@ -119,7 +119,7 @@ para descargar.
 La guía completa queda guardada en `C:\Program Files\Aura\guia` (PDF y capturas),
 y la configuración del usuario vive en `C:\ProgramData\Aura\config.json` —
 el instalador la crea con los valores por defecto y nunca la sobrescribe al actualizar.
-Desde el panel (Ajustes → «Editar config.json») puedes ajustarla con el Bloc de notas;
+Desde el panel (Ajustes) puedes ajustar brillo y EcoQoS con controles táctiles y restablecer los valores principales;
 el daemon la lee al arrancar.
 
 ## Actualizaciones
@@ -179,6 +179,7 @@ etiqueta `vX.Y.Z` compila el paquete y publica el exe, el zip y `latest.json`
 
 ## Estado del proyecto
 
+- **v0.0.5** — Ajustes como panel de configuración en la app: brillo CA/DC con steppers, EcoQoS con switch y «Restablecer valores», sin abrir editores externos; toggle «Mantener activo siempre» más compacto y sin solapes.
 - **v0.0.4** — «Mantener activo siempre» como toggle estilo macOS en Ajustes (riel + perilla): la fila ya no es texto plano; el clic alterna y el estado se ve de un vistazo.
 - **v0.0.3** — botón «Trabajo autónomo» en Ajustes: con agentes en segundo plano, la pantalla nunca se apaga y el equipo no suspende ni hiberna (CA y CC); al desactivarlo se restauran tus timeouts anteriores.
 - **v0.0.2** — el brillo manual se respeta: bajarlo a mano nunca se revierte (ahorra batería); subirlo por encima del objetivo se tolera un rato y luego vuelve al objetivo.
