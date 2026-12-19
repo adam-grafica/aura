@@ -26,8 +26,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
     DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, FrameRect, HBRUSH, HDC, HFONT, HGDIOBJ,
-    HPEN, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
+    DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN,
+    LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
     ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -128,6 +128,8 @@ struct Assets {
     good: usize,
     warn: usize,
     line_pen: usize,
+    line: usize,
+    knob: usize,
     accent_pen: usize,
     track_pen: usize,
     ring_accent: usize,
@@ -166,6 +168,14 @@ impl Assets {
     }
     fn brush_warn(&self) -> HBRUSH {
         HBRUSH(self.warn as *mut core::ffi::c_void)
+    }
+
+    fn brush_line(&self) -> HBRUSH {
+        HBRUSH(self.line as *mut core::ffi::c_void)
+    }
+
+    fn brush_knob(&self) -> HBRUSH {
+        HBRUSH(self.knob as *mut core::ffi::c_void)
     }
     fn pen_line(&self) -> HPEN {
         HPEN(self.line_pen as *mut core::ffi::c_void)
@@ -258,6 +268,8 @@ fn assets_for(dpi: u32) -> Assets {
         good: unsafe { CreateSolidBrush(GOOD) }.0 as usize,
         warn: unsafe { CreateSolidBrush(WARN) }.0 as usize,
         line_pen: make_pen(dpi, 1, LINE).0 as usize,
+        line: unsafe { CreateSolidBrush(LINE) }.0 as usize,
+        knob: unsafe { CreateSolidBrush(rgb(0xEC, 0xED, 0xEF)) }.0 as usize,
         accent_pen: make_pen(dpi, 1, ACCENT).0 as usize,
         track_pen: make_pen(dpi, 7, LINE).0 as usize,
         ring_accent: make_pen(dpi, 7, ACCENT).0 as usize,
@@ -455,6 +467,51 @@ unsafe fn select_brush_pen(hdc: HDC, brush: HBRUSH, pen: HPEN) -> (HGDIOBJ, HGDI
 unsafe fn restore_objects(hdc: HDC, old: (HGDIOBJ, HGDIOBJ)) {
     let _ = unsafe { SelectObject(hdc, old.0) };
     let _ = unsafe { SelectObject(hdc, old.1) };
+}
+
+/// Toggle estilo macOS: riel redondeado (azul si on, gris si off) con
+/// perilla blanca al extremo, dentro del rect de la fila.
+unsafe fn draw_switch(memdc: HDC, rect: RECT, on: bool, dpi: u32, assets: &Assets) {
+    let tw = scale(52, dpi);
+    let th = scale(30, dpi);
+    let left = rect.right - tw - scale(4, dpi);
+    let top = rect.top + (rect.bottom - rect.top - th) / 2;
+    let rail = RECT {
+        left,
+        top,
+        right: left + tw,
+        bottom: top + th,
+    };
+    let rail_brush = if on {
+        assets.brush_accent()
+    } else {
+        assets.brush_line()
+    };
+    let old_brush = unsafe { SelectObject(memdc, HGDIOBJ(rail_brush.0)) };
+    let old_pen = unsafe { SelectObject(memdc, HGDIOBJ(assets.pen_line().0)) };
+    let _ = unsafe { RoundRect(memdc, rail.left, rail.top, rail.right, rail.bottom, th, th) };
+    let _ = unsafe { SelectObject(memdc, old_brush) };
+    let _ = unsafe { SelectObject(memdc, old_pen) };
+    let knob_d = th - scale(6, dpi);
+    let knob_left = if on {
+        rail.right - knob_d - scale(3, dpi)
+    } else {
+        rail.left + scale(3, dpi)
+    };
+    let knob_top = rail.top + scale(3, dpi);
+    let old_brush = unsafe { SelectObject(memdc, HGDIOBJ(assets.brush_knob().0)) };
+    let old_pen = unsafe { SelectObject(memdc, HGDIOBJ(assets.pen_line().0)) };
+    let _ = unsafe {
+        Ellipse(
+            memdc,
+            knob_left,
+            knob_top,
+            knob_left + knob_d,
+            knob_top + knob_d,
+        )
+    };
+    let _ = unsafe { SelectObject(memdc, old_brush) };
+    let _ = unsafe { SelectObject(memdc, old_pen) };
 }
 
 unsafe fn draw_card(hdc: HDC, rect: &RECT, dpi: u32, assets: &Assets) {
@@ -738,8 +795,8 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                 DT_RIGHT,
             )
         };
-        if model.screen == Screen::Ajustes && label == "Trabajo autónomo" {
-            let _ = unsafe { FrameRect(memdc, &row, assets.brush_accent()) };
+        if model.screen == Screen::Ajustes && label == "Mantener activo siempre" {
+            unsafe { draw_switch(memdc, row, model.autonomous_on, dpi, &assets) };
         }
         y = row.bottom;
     }

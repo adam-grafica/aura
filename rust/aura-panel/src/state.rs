@@ -121,6 +121,8 @@ pub struct PanelModel {
     pub update_error: Option<String>,
     /// Parametros efectivos leidos de config.json para la pantalla Ajustes.
     pub config_lines: Vec<(String, String)>,
+    /// Trabajo autonomo activo segun config.json (posición del switch).
+    pub autonomous_on: bool,
 }
 
 impl Default for PanelModel {
@@ -140,6 +142,7 @@ impl Default for PanelModel {
             update_checked: false,
             update_error: None,
             config_lines: Vec::new(),
+            autonomous_on: false,
         }
     }
 }
@@ -597,13 +600,14 @@ pub fn refresh_config_lines(model: &mut PanelModel) {
         "high" => "Alto",
         _ => "Por encima de lo normal",
     };
+    model.autonomous_on = cfg.autonomous_work;
     model.config_lines = vec![
         (
-            "Trabajo autónomo".to_string(),
+            "Mantener activo siempre".to_string(),
             if cfg.autonomous_work {
-                "Activado (clic)"
+                "Activado"
             } else {
-                "Desactivado (clic)"
+                "Desactivado"
             }
             .to_string(),
         ),
@@ -1186,6 +1190,7 @@ mod tests {
             update_checked: false,
             update_error: None,
             config_lines: Vec::new(),
+            autonomous_on: false,
         }
     }
 
@@ -1398,7 +1403,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.3"))
+                .any(|(l, v)| l == "Version instalada" && v.contains("0.0.4"))
         );
         assert!(update_status_text(&model).contains("Sin comprobar"));
         model.update_checked = true;
@@ -1418,7 +1423,7 @@ mod tests {
         assert!(footer_status_text(&model).contains("0.0.2"));
         model.update = None;
         let texto = footer_status_text(&model);
-        assert!(texto.contains("Aura v0.0.3"), "pie: {texto}");
+        assert!(texto.contains("Aura v0.0.4"), "pie: {texto}");
         assert!(texto.contains("Daemon conectado"), "pie: {texto}");
     }
 

@@ -39,7 +39,7 @@ use crate::daemon::{default_data_dir, is_elevated};
 use crate::time::system_time_to_iso8601;
 
 /// Version de producto que escribe la entrada de desinstalacion.
-pub const PRODUCT_VERSION: &str = "0.0.3";
+pub const PRODUCT_VERSION: &str = "0.0.4";
 
 const AURA_PLAN_NAME: &str = "Aura Dynamic";
 const BALANCED_GUID: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
