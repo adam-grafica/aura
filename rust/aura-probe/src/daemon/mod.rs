@@ -36,7 +36,8 @@ use crate::actuators::remote::RemoteHold;
 use crate::actuators::snapshot::{ensure_active_scheme, format_scheme, parse_scheme};
 use crate::corpus::Mode;
 use crate::engine::governor::{
-    Decision, DryRunActuator, Governor, PowerActuator, PowerProfile, SAMPLER_INTERVAL_MS,
+    BoostLevel, Decision, DryRunActuator, Governor, PowerActuator, PowerProfile,
+    SAMPLER_INTERVAL_MS,
 };
 use crate::engine::live::LiveActuator;
 use crate::engine::sampler::{SampledState, Sampler};
@@ -231,6 +232,7 @@ fn run_inner<A: PowerActuator + 'static>(
 
     let boost = options.apply.then(BoostActuator::new);
     let mut boosted_pid = 0u32;
+    let mut boosted_level = BoostLevel::AboveNormal;
     let mut last_seq = 0u64;
     let mut last_profile: Option<PowerProfile> = None;
     let mut heartbeat = Heartbeat::new(options.data_dir.join("state.json"));
@@ -264,6 +266,7 @@ fn run_inner<A: PowerActuator + 'static>(
                         apply_boost(
                             boost,
                             &mut boosted_pid,
+                            &mut boosted_level,
                             sensors.foreground_pid,
                             decision,
                             &journal,
@@ -397,26 +400,56 @@ fn overlay_mismatch(actual: Option<GUID>, desired: GUID) -> bool {
     actual.is_some_and(|a| a != desired)
 }
 
+/// Verdadero si hay que conservar la elevacion actual en lugar de cambiar de objetivo.
+///
+/// Un juego ya elevado a `High` no se reemplaza por el `AboveNormal` de otra
+/// ventana: el primer plano parpadea (escritorio, barra de tareas, panel) y el
+/// juego perdia la prioridad cada pocos segundos en plena partida. Se suelta en
+/// cuanto el proceso desaparece o el gobernador deja de querer boost.
+fn keep_elevated_game(
+    boosted_pid: u32,
+    boosted_level: BoostLevel,
+    decision: &Decision,
+    alive: bool,
+) -> bool {
+    decision.boost_wanted
+        && boosted_level == BoostLevel::High
+        && decision.boost_level != BoostLevel::High
+        && boosted_pid > 4
+        && alive
+}
+
 fn apply_boost(
     boost: &BoostActuator,
     boosted_pid: &mut u32,
+    boosted_level: &mut BoostLevel,
     foreground_pid: i32,
     decision: &Decision,
     journal: &Journal,
 ) {
     let pid = u32::try_from(foreground_pid.max(0)).unwrap_or(0);
     if decision.boost_wanted && pid > 4 {
+        if keep_elevated_game(
+            *boosted_pid,
+            *boosted_level,
+            decision,
+            BoostActuator::alive(*boosted_pid),
+        ) {
+            return;
+        }
         if *boosted_pid != pid && boost.hold(pid, decision.boost_level) {
             journal.write(&format!(
                 "Primer plano priorizado (PID {pid}, {:?}).",
                 decision.boost_level
             ));
             *boosted_pid = pid;
+            *boosted_level = decision.boost_level;
         }
     } else if *boosted_pid != 0 {
         let _ = boost.release();
         journal.write("Prioridad del primer plano restaurada.");
         *boosted_pid = 0;
+        *boosted_level = BoostLevel::AboveNormal;
     }
 }
 
@@ -511,6 +544,45 @@ pub(crate) fn is_elevated() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::keep_elevated_game;
+    use crate::engine::governor::{BoostLevel, Decision};
+
+    fn decision(wanted: bool, level: BoostLevel) -> Decision {
+        let mut d = Decision::initial();
+        d.boost_wanted = wanted;
+        d.boost_level = level;
+        d
+    }
+
+    #[test]
+    fn an_elevated_game_survives_foreground_flicker() {
+        let other = decision(true, BoostLevel::AboveNormal);
+        assert!(keep_elevated_game(9776, BoostLevel::High, &other, true));
+    }
+
+    #[test]
+    fn the_game_hold_ends_when_the_process_dies() {
+        let other = decision(true, BoostLevel::AboveNormal);
+        assert!(!keep_elevated_game(9776, BoostLevel::High, &other, false));
+    }
+
+    #[test]
+    fn the_game_hold_ends_when_boost_is_no_longer_wanted() {
+        let idle = decision(false, BoostLevel::AboveNormal);
+        assert!(!keep_elevated_game(9776, BoostLevel::High, &idle, true));
+    }
+
+    #[test]
+    fn a_plain_foreground_switch_still_swaps_targets() {
+        let other = decision(true, BoostLevel::AboveNormal);
+        assert!(!keep_elevated_game(
+            5504,
+            BoostLevel::AboveNormal,
+            &other,
+            true
+        ));
+    }
+
     use super::{DaemonExit, DaemonOptions, Mode, build_status, default_data_dir, run};
     use crate::engine::sampler::SampledState;
     use std::io::{BufRead, BufReader, Write as _};

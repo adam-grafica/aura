@@ -84,6 +84,21 @@ impl BoostActuator {
         }
     }
 
+    /// Verdadero si el proceso sigue vivo y se puede abrir para consultarlo.
+    ///
+    /// Sirve para no conservar una elevacion sobre un proceso que ya termino.
+    #[must_use]
+    pub fn alive(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        // SAFETY: `pid` es un identificador de proceso y el handle se cierra enseguida.
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.is_ok_and(|handle| {
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        })
+    }
+
     /// Eleva el PID dado a la clase del nivel pedido y conserva su clase original.
     ///
     /// Devuelve `true` solo si la prioridad cambió. Devuelve `false` sin tocar nada
