@@ -294,6 +294,7 @@ struct Layout {
     settings_check: RECT,
     settings_edit: RECT,
     settings_toggle: RECT,
+    settings_game: RECT,
     settings_steppers: [RECT; 1],
     settings_eco: RECT,
     spark: RECT,
@@ -396,19 +397,27 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         bottom: btn_y + btn_h,
     };
 
+    let rows_top = tab_y + tab_h + scale(6, dpi);
+    let row_h = scale(26, dpi);
     let settings_toggle = RECT {
         left: detail.left + scale(14, dpi),
-        top: tab_y + tab_h + scale(10, dpi) + scale(26, dpi) * 2,
+        top: rows_top + row_h * 2,
         right: detail.right - scale(14, dpi),
-        bottom: tab_y + tab_h + scale(10, dpi) + scale(26, dpi) * 3,
+        bottom: rows_top + row_h * 3,
+    };
+    let settings_game = RECT {
+        left: detail.left + scale(14, dpi),
+        top: settings_toggle.bottom,
+        right: detail.right - scale(14, dpi),
+        bottom: settings_toggle.bottom + row_h,
     };
     let value_x =
         detail.left + scale(14, dpi) + (detail.right - detail.left - scale(28, dpi)) * 2 / 5;
     let settings_steppers = [RECT {
         left: value_x,
-        top: settings_toggle.bottom,
+        top: settings_game.bottom,
         right: detail.right - scale(14, dpi),
-        bottom: settings_toggle.bottom + scale(26, dpi),
+        bottom: settings_game.bottom + row_h,
     }];
     let settings_eco = RECT {
         left: detail.left + scale(14, dpi),
@@ -427,6 +436,7 @@ fn compute_layout(width: i32, height: i32, dpi: u32, screen: Screen) -> Layout {
         settings_check,
         settings_edit,
         settings_toggle,
+        settings_game,
         settings_steppers,
         settings_eco,
         spark,
@@ -763,7 +773,7 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
 
     let inner_x0 = layout.detail.left + pad;
     let inner_x1 = layout.detail.right - pad;
-    let mut y = layout.tabs[0].bottom + scale(10, dpi);
+    let mut y = layout.tabs[0].bottom + scale(6, dpi);
     let line_h = scale(26, dpi);
     for (label, value) in state::screen_lines(&model) {
         let lines_bottom = if model.screen == Screen::Ajustes {
@@ -804,6 +814,7 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
             )
         };
         if label != "Mantener activo siempre"
+            && label != "Modo juego"
             && label != "EcoQoS de fondo"
             && label != "Brillo CA / bateria"
         {
@@ -821,6 +832,9 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
         if model.screen == Screen::Ajustes && label == "Mantener activo siempre" {
             unsafe { draw_switch(memdc, row, model.autonomous_on, dpi, &assets) };
         }
+        if model.screen == Screen::Ajustes && label == "Modo juego" {
+            unsafe { draw_switch(memdc, row, model.game_mode_on, dpi, &assets) };
+        }
         y = row.bottom;
     }
     if model.screen == Screen::Ajustes {
@@ -830,7 +844,8 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                     "−  {}  +",
                     model
                         .config_lines
-                        .get(1)
+                        .iter()
+                        .find(|(l, _)| l == "Brillo CA / bateria")
                         .map(|(_, v)| v.as_str())
                         .unwrap_or("—")
                 )
@@ -845,7 +860,8 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, client: RECT) {
                 layout.settings_eco,
                 model
                     .config_lines
-                    .get(2)
+                    .iter()
+                    .find(|(l, _)| l == "EcoQoS de fondo")
                     .is_some_and(|(_, v)| v == "Activado"),
                 dpi,
                 &assets,
@@ -1236,6 +1252,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             return LRESULT(0);
                         }
                     }
+                    if rect_contains(&layout.settings_game, x, y) {
+                        state::toggle_game_mode();
+                        if let Some(shared) = shared() {
+                            if let Ok(mut model) = shared.lock() {
+                                state::refresh_config_lines(&mut model);
+                            }
+                        }
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
                     if rect_contains(&layout.settings_eco, x, y) {
                         state::toggle_eco_qos();
                         if let Some(shared) = shared() {
@@ -1541,6 +1567,24 @@ mod tests {
         assert!(layout.detail.bottom > layout.detail.top);
         assert!(layout.spark.bottom <= layout.footer.top);
         assert!(layout.tabs[2].right <= layout.detail.right);
+    }
+
+    #[test]
+    fn settings_rows_fit_above_the_buttons() {
+        for (w, h, dpi) in [(420, 560, 96), (630, 840, 144)] {
+            let layout = compute_layout(w, h, dpi, Screen::Ajustes);
+            let rows_top = layout.tabs[0].bottom + scale(6, dpi);
+            let row_h = scale(26, dpi);
+            let rows_bottom = rows_top + 9 * row_h;
+            assert!(
+                rows_bottom <= layout.settings_check.top - scale(8, dpi),
+                "9 filas ({rows_bottom}) invaden los botones ({}) a {dpi} dpi",
+                layout.settings_check.top
+            );
+            assert!(layout.settings_game.top >= layout.settings_toggle.bottom);
+            assert!(layout.settings_steppers[0].top >= layout.settings_game.bottom);
+            assert!(layout.settings_eco.top >= layout.settings_steppers[0].bottom);
+        }
     }
 
     #[test]

@@ -123,6 +123,8 @@ pub struct PanelModel {
     pub config_lines: Vec<(String, String)>,
     /// Trabajo autonomo activo segun config.json (posición del switch).
     pub autonomous_on: bool,
+    /// Modo juego activo segun config.json (posición del switch).
+    pub game_mode_on: bool,
 }
 
 impl Default for PanelModel {
@@ -143,6 +145,7 @@ impl Default for PanelModel {
             update_error: None,
             config_lines: Vec::new(),
             autonomous_on: false,
+            game_mode_on: false,
         }
     }
 }
@@ -601,10 +604,20 @@ pub fn refresh_config_lines(model: &mut PanelModel) {
         _ => "Por encima de lo normal",
     };
     model.autonomous_on = cfg.autonomous_work;
+    model.game_mode_on = cfg.game_mode;
     model.config_lines = vec![
         (
             "Mantener activo siempre".to_string(),
             if cfg.autonomous_work {
+                "Activado"
+            } else {
+                "Desactivado"
+            }
+            .to_string(),
+        ),
+        (
+            "Modo juego".to_string(),
+            if cfg.game_mode {
                 "Activado"
             } else {
                 "Desactivado"
@@ -644,13 +657,14 @@ pub fn ensure_config_file() -> std::path::PathBuf {
     if !path.is_file() {
         let cfg = aura_probe::corpus::Config::default();
         let text = format!(
-            "{{\"acBrightness\":{},\"dcBrightness\":{},\"enableEcoQos\":{},\"foregroundBoost\":\"{}\",\"batteryEcoPercent\":{},\"batteryCriticalPercent\":{},\"autonomousWork\":false}}",
+            "{{\"acBrightness\":{},\"dcBrightness\":{},\"enableEcoQos\":{},\"foregroundBoost\":\"{}\",\"batteryEcoPercent\":{},\"batteryCriticalPercent\":{},\"autonomousWork\":false,\"gameMode\":{}}}",
             cfg.ac_brightness,
             cfg.dc_brightness,
             cfg.enable_eco_qos,
             cfg.foreground_boost,
             cfg.battery_eco_percent,
-            cfg.battery_critical_percent
+            cfg.battery_critical_percent,
+            cfg.game_mode
         );
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -738,6 +752,18 @@ pub fn toggle_autonomous_work() -> bool {
     next
 }
 
+/// Alterna el modo juego en config.json; devuelve el nuevo estado.
+/// El daemon lo recoge en su siguiente reconciliacion (<=60 s).
+pub fn toggle_game_mode() -> bool {
+    let path = ensure_config_file();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let data_dir = aura_probe::daemon::default_data_dir();
+    let current = aura_probe::daemon::config_store::load(&data_dir).game_mode;
+    let next = !current;
+    let _ = std::fs::write(&path, set_bool_in_text(&text, "gameMode", next));
+    next
+}
+
 /// Alterna EcoQoS de fondo en config.json; devuelve el nuevo estado.
 pub fn toggle_eco_qos() -> bool {
     let path = ensure_config_file();
@@ -774,6 +800,7 @@ pub fn reset_config_defaults() {
     out = set_num_in_text(&out, "acBrightness", cfg.ac_brightness);
     out = set_num_in_text(&out, "dcBrightness", cfg.dc_brightness);
     out = set_bool_in_text(&out, "enableEcoQos", cfg.enable_eco_qos);
+    out = set_bool_in_text(&out, "gameMode", cfg.game_mode);
     out = set_num_in_text(&out, "batteryEcoPercent", cfg.battery_eco_percent);
     out = set_num_in_text(&out, "batteryCriticalPercent", cfg.battery_critical_percent);
     let _ = std::fs::write(&path, out);
@@ -1216,8 +1243,8 @@ mod tests {
         ACCENT, BAD, PanelModel, Screen, WARN, estimate_hours, fluidity_label, footer_status_text,
         format_duration, format_hours, header_texts, is_newer, parse_manifest, projected_hours,
         push_battery_sample, push_cpu_history, push_discharge_ema, ring_color, screen_lines,
-        set_autonomous_in_text, settings_lines, slope_hours, state_file_json, update_status_text,
-        uptime_line, watts,
+        set_autonomous_in_text, set_bool_in_text, settings_lines, slope_hours, state_file_json,
+        update_status_text, uptime_line, watts,
     };
     use aura_probe::corpus::Mode;
     use aura_probe::daemon::protocol::Status;
@@ -1266,6 +1293,7 @@ mod tests {
             update_error: None,
             config_lines: Vec::new(),
             autonomous_on: false,
+            game_mode_on: false,
         }
     }
 
@@ -1468,6 +1496,18 @@ mod tests {
         assert_eq!(
             set_autonomous_in_text("{\"a\":1}", false),
             "{\"a\":1,\"autonomousWork\":false}\n"
+        );
+    }
+
+    #[test]
+    fn game_mode_toggle_text_replaces_or_inserts() {
+        assert_eq!(
+            set_bool_in_text("{\"gameMode\":true,\"a\":1}", "gameMode", false),
+            "{\"gameMode\":false,\"a\":1}"
+        );
+        assert_eq!(
+            set_bool_in_text("{\"a\":1}", "gameMode", true),
+            "{\"a\":1,\"gameMode\":true}\n"
         );
     }
 
