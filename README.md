@@ -179,10 +179,8 @@ etiqueta `vX.Y.Z` compila el paquete y publica el exe, el zip y `latest.json`
 
 ## Estado del proyecto
 
-- **v0.0.5** — Ajustes como panel de configuración en la app: brillo CA/DC con steppers, EcoQoS con switch y «Restablecer valores», sin abrir editores externos; toggle «Mantener activo siempre» más compacto y sin solapes.
-- **v0.0.4** — «Mantener activo siempre» como toggle estilo macOS en Ajustes (riel + perilla): la fila ya no es texto plano; el clic alterna y el estado se ve de un vistazo.
-- **v0.0.3** — botón «Trabajo autónomo» en Ajustes: con agentes en segundo plano, la pantalla nunca se apaga y el equipo no suspende ni hiberna (CA y CC); al desactivarlo se restauran tus timeouts anteriores.
-- **v0.0.2** — el brillo manual se respeta: bajarlo a mano nunca se revierte (ahorra batería); subirlo por encima del objetivo se tolera un rato y luego vuelve al objetivo.
+> Estado: desarrollo de la **0.0.1** en curso. Brillo manual respetado, «Mantener activo siempre» (pantalla/suspensión/hibernación nunca, CA y CC) y Ajustes como panel real viven ya en el código; se publican juntos en la próxima release, cuando el paquete esté sólido.
+
 - **v0.0.1** — primera release pública: daemon gobernando, panel en bandeja con
   estimador de autonomía por pendiente real, instalador autocontenido con guía
   integrada y canal de actualizaciones por GitHub Releases.
