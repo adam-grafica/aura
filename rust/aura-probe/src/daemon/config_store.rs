@@ -85,6 +85,7 @@ pub fn parse_config(text: &str, defaults: Config) -> Config {
         pressure_enter_dwell_ms: dur("pressureEnterDwell", defaults.pressure_enter_dwell_ms),
         pressure_release_dwell_ms: dur("pressureReleaseDwell", defaults.pressure_release_dwell_ms),
         autonomous_work: bool_of(text, "autonomousWork").unwrap_or(defaults.autonomous_work),
+        game_mode: bool_of(text, "gameMode").unwrap_or(defaults.game_mode),
         config_hash: defaults.config_hash,
     }
 }
@@ -102,6 +103,16 @@ mod tests {
         assert!(!off.autonomous_work);
         let absent = parse_config(r#"{"dcBrightness":33}"#, Config::default());
         assert!(!absent.autonomous_work);
+    }
+
+    #[test]
+    fn game_mode_parses_and_defaults_true() {
+        let on = parse_config(r#"{"gameMode":true}"#, Config::default());
+        assert!(on.game_mode);
+        let off = parse_config(r#"{"gameMode":false}"#, Config::default());
+        assert!(!off.game_mode);
+        let absent = parse_config(r#"{"dcBrightness":33}"#, Config::default());
+        assert!(absent.game_mode, "el modo juego viene encendido");
     }
 
     #[test]

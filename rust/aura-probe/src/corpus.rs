@@ -60,6 +60,9 @@ pub struct Config {
     pub pressure_release_dwell_ms: i128,
     /// Trabajo autonomo: pantalla/suspension/hibernacion nunca (CA y CC).
     pub autonomous_work: bool,
+    /// Modo juego: con un juego conocido en primer plano, prioridad `High`
+    /// sostenida, sin atenuar por reposo ni hibernar.
+    pub game_mode: bool,
     /// Hash de la configuración incrustada, tal cual el oráculo.
     pub config_hash: String,
 }
@@ -90,6 +93,7 @@ impl Default for Config {
             pressure_enter_dwell_ms: 3_000,
             pressure_release_dwell_ms: 15_000,
             autonomous_work: false,
+            game_mode: true,
             config_hash: String::new(),
         }
     }

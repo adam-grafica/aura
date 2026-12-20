@@ -489,6 +489,25 @@ impl PowerActuator for DryRunActuator {
     }
 }
 
+/// Juegos conocidos por nombre de proceso, en minusculas y sin extension.
+///
+/// La lista es corta y explicita a proposito: con uno de estos delante el
+/// usuario esta jugando y quiere FPS, no bateria. Se amplia con un commit.
+const GAME_PROCESSES: [&str; 12] = [
+    "robloxplayerbeta",
+    "bloodstrike",
+    "cs2",
+    "valorant-win64-shipping",
+    "fortniteclient-win64-shipping",
+    "r5apex",
+    "dota2",
+    "gta5",
+    "genshinimpact",
+    "wutheringwaves",
+    "minecraft.windows",
+    "leagueclientux",
+];
+
 /// El gobernador: máquina de estados que decide el perfil de energía en cada tick.
 ///
 /// Port de `Governor.cs`. Determinista: misma configuración, misma secuencia de
@@ -623,7 +642,9 @@ impl<A: PowerActuator> Governor<A> {
             return decision;
         }
 
+        let game = self.game_foreground(snapshot);
         let hibernate = !self.config.autonomous_work
+            && !game
             && matches!(
                 snapshot.battery_percent,
                 b if b >= 0 && b <= self.config.battery_critical_percent
@@ -660,7 +681,8 @@ impl<A: PowerActuator> Governor<A> {
         let eco_wanted = self.config.enable_eco_qos
             && snapshot.source == Some(Source::Battery)
             && desired != PowerProfile::Performance
-            && self.mode != Mode::Performance;
+            && self.mode != Mode::Performance
+            && !game;
         let under_pressure = level != Fluidity::Calm;
         let (boost_wanted, boost_level) = self.resolve_boost(snapshot);
 
@@ -705,13 +727,38 @@ impl<A: PowerActuator> Governor<A> {
         }
     }
 
+    /// Verdadero si el primer plano es un juego conocido y el modo juego esta activo.
+    fn game_foreground(&self, snapshot: &Sensors) -> bool {
+        if !self.config.game_mode {
+            return false;
+        }
+        let Some(exe) = snapshot.foreground_exe.as_deref() else {
+            return false;
+        };
+        let name = exe
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(exe)
+            .trim_end_matches(".exe")
+            .to_ascii_lowercase();
+        GAME_PROCESSES.contains(&name.as_str())
+    }
+
     /// Cálculo puro de si el primer plano pide prioridad.
+    ///
+    /// Con un juego delante se pide `High` siempre y no se depende de
+    /// `user_active`: ese sensor parpadea y provocaba subidas y bajadas de
+    /// prioridad cada pocos segundos, justo lo que un juego no quiere.
     fn resolve_boost(&self, snapshot: &Sensors) -> (bool, BoostLevel) {
+        let can_boost =
+            snapshot.foreground_pid > 0 && matches!(self.mode, Mode::Auto | Mode::Performance);
+        if self.game_foreground(snapshot) {
+            return (can_boost, BoostLevel::High);
+        }
         let wanted = self.config.foreground_boost != "off"
             && snapshot.source == Some(Source::Ac)
             && snapshot.user_active
-            && snapshot.foreground_pid > 0
-            && matches!(self.mode, Mode::Auto | Mode::Performance);
+            && can_boost;
         (wanted, self.boost_level())
     }
 
@@ -826,6 +873,7 @@ impl<A: PowerActuator> Governor<A> {
 
         if snapshot.source == Some(Source::Battery)
             && !self.config.autonomous_work
+            && !self.game_foreground(snapshot)
             && snapshot.idle_seconds * 1000.0 >= self.config.idle_dim_after_ms as f64
             && self.mode != Mode::Performance
         {
@@ -963,7 +1011,7 @@ pub const SAMPLER_INTERVAL_MS: u64 = 2_000;
 /// Utilidades de prueba: sensores y configuración mínimos y deterministas.
 #[cfg(test)]
 mod tests {
-    use super::{Decision, Fluidity, Governor, Mode, PowerProfile};
+    use super::{BoostLevel, Decision, Fluidity, Governor, Mode, PowerProfile};
     use crate::corpus::Config;
     use crate::snapshot::{Sensors, Source};
 
@@ -1151,6 +1199,63 @@ mod tests {
         let d = gov.tick(&s, 100);
         assert!(!d.hibernate_requested);
         assert_eq!(d.brightness_target, Some(55));
+    }
+
+    #[test]
+    fn game_foreground_gets_high_priority_even_without_user_input() {
+        let config = Config {
+            game_mode: true,
+            ..Default::default()
+        };
+        let mut gov = Governor::new(config);
+        let mut s = base_sensors();
+        s.source = Some(Source::Battery);
+        s.user_active = false;
+        s.foreground_exe = Some("RobloxPlayerBeta".to_string());
+        s.foreground_pid = 9776;
+        let d = gov.tick(&s, 100);
+        assert!(d.boost_wanted, "el juego siempre pide prioridad");
+        assert_eq!(d.boost_level, BoostLevel::High);
+    }
+
+    #[test]
+    fn game_mode_off_restores_the_old_rules() {
+        let config = Config {
+            game_mode: false,
+            ..Default::default()
+        };
+        let mut gov = Governor::new(config);
+        let mut s = base_sensors();
+        s.source = Some(Source::Battery);
+        s.user_active = false;
+        s.foreground_exe = Some("RobloxPlayerBeta".to_string());
+        s.foreground_pid = 9776;
+        let d = gov.tick(&s, 100);
+        assert!(!d.boost_wanted);
+    }
+
+    #[test]
+    fn game_foreground_skips_idle_dim_hibernate_and_eco_qos() {
+        let config = Config {
+            game_mode: true,
+            dc_brightness: 55,
+            idle_dim_brightness: 30,
+            idle_dim_after_ms: 120_000,
+            battery_critical_percent: 5,
+            ..Default::default()
+        };
+        let mut gov = Governor::new(config);
+        let mut s = base_sensors();
+        s.source = Some(Source::Battery);
+        s.battery_percent = 3;
+        s.idle_seconds = 300.0;
+        s.brightness_percent = -1;
+        s.foreground_exe = Some("robloxplayerbeta.exe".to_string());
+        s.foreground_pid = 9776;
+        let d = gov.tick(&s, 100);
+        assert!(!d.hibernate_requested);
+        assert_eq!(d.brightness_target, Some(55));
+        assert!(!d.eco_qos_enabled, "sin EcoQoS con un juego delante");
     }
 
     fn battery_config() -> Config {
