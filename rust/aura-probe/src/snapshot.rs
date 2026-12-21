@@ -41,6 +41,9 @@ pub struct Sensors {
     pub foreground_pid: i32,
     /// Nombre del proceso en primer plano, sin ruta ni extensión.
     pub foreground_exe: Option<String>,
+    /// Ruta completa del ejecutable en primer plano. No se serializa: el
+    /// contrato JSON del oráculo no la incluye y solo la usa el modo juego.
+    pub foreground_path: Option<String>,
     /// Verdadero si el usuario tocó algo en los últimos 2 s.
     pub user_active: bool,
     /// Segundos desde la última entrada del usuario.

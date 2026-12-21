@@ -144,6 +144,7 @@ mod tests {
             foreground_cpu_percent: 3.25,
             foreground_pid: 1234,
             foreground_exe: Some("opencode-desktop".to_string()),
+            foreground_path: None,
             user_active: true,
             idle_seconds: 1.5,
             brightness_percent: 90,

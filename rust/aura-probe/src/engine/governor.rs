@@ -491,22 +491,74 @@ impl PowerActuator for DryRunActuator {
 
 /// Juegos conocidos por nombre de proceso, en minusculas y sin extension.
 ///
-/// La lista es corta y explicita a proposito: con uno de estos delante el
-/// usuario esta jugando y quiere FPS, no bateria. Se amplia con un commit.
-const GAME_PROCESSES: [&str; 12] = [
+/// Cubre los juegos que viven fuera de las carpetas de una tienda (Roblox en
+/// `AppData`, por ejemplo) y sirve de respaldo si la ruta del ejecutable no se
+/// puede leer (anticheat). Los juegos de Steam, Epic, Xbox, GOG, EA, Ubisoft,
+/// Riot, Rockstar y `HoYoPlay` entran por ruta sin estar en esta lista.
+const GAME_PROCESSES: [&str; 18] = [
     "robloxplayerbeta",
     "bloodstrike",
     "cs2",
     "valorant-win64-shipping",
     "fortniteclient-win64-shipping",
     "r5apex",
+    "r5apex_dx12",
     "dota2",
     "gta5",
+    "gta5_enhanced",
     "genshinimpact",
     "wutheringwaves",
     "minecraft.windows",
     "leagueclientux",
+    "overwatch",
+    "wow",
+    "destiny2",
+    "tslgame",
 ];
+
+/// Raices de instalacion que delatan un juego por la ruta del ejecutable.
+///
+/// En minusculas y con separador de Windows. La ruta de Steam no depende de la
+/// biblioteca: cualquier disco usa la carpeta steamapps/common, asi que todos
+/// los juegos de Steam entran sin mantener una lista por titulo.
+const GAME_INSTALL_ROOTS: [&str; 12] = [
+    "\\steamapps\\common\\",
+    "\\xboxgames\\",
+    "\\gog games\\",
+    "\\gog galaxy\\games\\",
+    "\\epic games\\",
+    "\\ea games\\",
+    "\\origin games\\",
+    "\\ubisoft game launcher\\games\\",
+    "\\riot games\\",
+    "\\rockstar games\\",
+    "\\hoyoplay\\games\\",
+    "\\call of duty\\",
+];
+
+/// Lanzadores y clientes que comparten raiz con los juegos pero no lo son.
+const LAUNCHER_PATHS: [&str; 5] = [
+    "\\epic games\\launcher\\",
+    "\\riot games\\riot client\\",
+    "\\rockstar games\\launcher\\",
+    "\\gog galaxy\\galaxyclient",
+    "\\ubisoft game launcher\\ubisoftconnect",
+];
+
+/// Verdadero si la ruta del ejecutable esta dentro de una instalacion de juego.
+///
+/// Puro y sin acceso al disco: la decision del gobernador sigue siendo
+/// determinista y rejugable desde el corpus.
+fn is_game_install_path(path: &str) -> bool {
+    let lower = path.replace('/', "\\").to_ascii_lowercase();
+    if LAUNCHER_PATHS
+        .iter()
+        .any(|excluded| lower.contains(excluded))
+    {
+        return false;
+    }
+    GAME_INSTALL_ROOTS.iter().any(|root| lower.contains(root))
+}
 
 /// El gobernador: máquina de estados que decide el perfil de energía en cada tick.
 ///
@@ -727,21 +779,33 @@ impl<A: PowerActuator> Governor<A> {
         }
     }
 
-    /// Verdadero si el primer plano es un juego conocido y el modo juego esta activo.
+    /// Verdadero si el primer plano es un juego y el modo juego esta activo.
+    ///
+    /// Dos vias: la lista explicita (juegos fuera de tiendas o con ruta
+    /// ilegible por anticheat) y la ruta bajo una carpeta de juegos conocida
+    /// (cualquier titulo de Steam, Epic, Xbox, GOG, EA, Ubisoft, Riot,
+    /// Rockstar o `HoYoPlay`).
     fn game_foreground(&self, snapshot: &Sensors) -> bool {
         if !self.config.game_mode {
             return false;
         }
-        let Some(exe) = snapshot.foreground_exe.as_deref() else {
-            return false;
-        };
-        let name = exe
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(exe)
-            .trim_end_matches(".exe")
-            .to_ascii_lowercase();
-        GAME_PROCESSES.contains(&name.as_str())
+        let name = snapshot.foreground_exe.as_deref().map(|exe| {
+            exe.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(exe)
+                .trim_end_matches(".exe")
+                .to_ascii_lowercase()
+        });
+        if name
+            .as_deref()
+            .is_some_and(|name| GAME_PROCESSES.contains(&name))
+        {
+            return true;
+        }
+        snapshot
+            .foreground_path
+            .as_deref()
+            .is_some_and(is_game_install_path)
     }
 
     /// Cálculo puro de si el primer plano pide prioridad.
@@ -1011,7 +1075,9 @@ pub const SAMPLER_INTERVAL_MS: u64 = 2_000;
 /// Utilidades de prueba: sensores y configuración mínimos y deterministas.
 #[cfg(test)]
 mod tests {
-    use super::{BoostLevel, Decision, Fluidity, Governor, Mode, PowerProfile};
+    use super::{
+        BoostLevel, Decision, Fluidity, Governor, Mode, PowerProfile, is_game_install_path,
+    };
     use crate::corpus::Config;
     use crate::snapshot::{Sensors, Source};
 
@@ -1215,6 +1281,100 @@ mod tests {
         s.foreground_pid = 9776;
         let d = gov.tick(&s, 100);
         assert!(d.boost_wanted, "el juego siempre pide prioridad");
+        assert_eq!(d.boost_level, BoostLevel::High);
+    }
+
+    #[test]
+    fn apex_dx12_and_bloodstrike_paths_are_games() {
+        for path in [
+            r"C:\Program Files (x86)\Steam\steamapps\common\Apex Legends\r5apex_dx12.exe",
+            r"C:\Program Files (x86)\Steam\steamapps\common\BLOODSTRIKE\Engine\Binaries\Win64\BloodStrike.exe",
+            r"D:\SteamLibrary\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe",
+        ] {
+            let mut s = base_sensors();
+            s.source = Some(Source::Battery);
+            s.user_active = false;
+            s.foreground_exe = Some("juego sin listar".to_string());
+            s.foreground_path = Some(path.to_string());
+            s.foreground_pid = 6876;
+            let config = Config {
+                game_mode: true,
+                ..Default::default()
+            };
+            let mut gov = Governor::new(config);
+            let d = gov.tick(&s, 100);
+            assert!(d.boost_wanted, "juego detectado por ruta: {path}");
+            assert_eq!(d.boost_level, BoostLevel::High);
+        }
+    }
+
+    #[test]
+    fn any_steam_game_is_a_game_even_without_its_name() {
+        let mut s = base_sensors();
+        s.foreground_exe = Some("UnknownGame".to_string());
+        s.foreground_path =
+            Some(r"F:\Juegos\SteamLibrary\steamapps\common\Algo\bin\game.exe".to_string());
+        s.foreground_pid = 500;
+        let config = Config {
+            game_mode: true,
+            ..Default::default()
+        };
+        let gov = Governor::new(config);
+        assert!(gov.game_foreground(&s));
+        let off = Config {
+            game_mode: false,
+            ..Default::default()
+        };
+        let gov_off = Governor::new(off);
+        assert!(!gov_off.game_foreground(&s));
+    }
+
+    #[test]
+    fn other_game_stores_are_detected_by_path() {
+        for path in [
+            r"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe",
+            r"C:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe",
+            r"C:\GOG Games\Disco Elysium\disco.exe",
+            r"C:\Program Files\EA Games\Battlefield 2042\bf2042.exe",
+            r"C:\Program Files (x86)\Ubisoft Game Launcher\games\Far Cry 6\bin\FarCry6.exe",
+            r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe",
+            r"C:\Program Files\Rockstar Games\Grand Theft Auto V\GTA5.exe",
+            r"C:\Program Files\HoYoPlay\games\Genshin Impact Game\GenshinImpact.exe",
+        ] {
+            assert!(is_game_install_path(path), "deberia ser juego: {path}");
+        }
+    }
+
+    #[test]
+    fn launchers_and_normal_apps_are_not_games() {
+        for path in [
+            r"C:\Program Files (x86)\Steam\bin\steamwebhelper.exe",
+            r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe",
+            r"C:\Program Files\GOG Galaxy\GalaxyClient.exe",
+            r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe",
+            r"C:\Program Files\Riot Games\Riot Client\RiotClientServices.exe",
+            r"C:\Program Files\Rockstar Games\Launcher\Launcher.exe",
+            r"C:\Windows\explorer.exe",
+            r"C:\Users\Admin\AppData\Local\Programs\opencode\opencode.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ] {
+            assert!(!is_game_install_path(path), "no deberia ser juego: {path}");
+        }
+    }
+
+    #[test]
+    fn a_listed_game_still_matches_when_the_path_is_unreadable() {
+        let mut s = base_sensors();
+        s.foreground_exe = Some("BloodStrike.exe".to_string());
+        s.foreground_path = None;
+        s.foreground_pid = 6880;
+        let config = Config {
+            game_mode: true,
+            ..Default::default()
+        };
+        let mut gov = Governor::new(config);
+        let d = gov.tick(&s, 100);
+        assert!(d.boost_wanted);
         assert_eq!(d.boost_level, BoostLevel::High);
     }
 

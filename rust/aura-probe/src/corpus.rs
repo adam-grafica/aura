@@ -150,6 +150,7 @@ impl SampleSensors {
             foreground_cpu_percent: self.foreground_cpu_percent.unwrap_or(0.0),
             foreground_pid: self.foreground_pid.unwrap_or(0),
             foreground_exe: self.foreground_exe.clone(),
+            foreground_path: None,
             user_active: self.user_active.unwrap_or(false),
             idle_seconds: self.idle_seconds.unwrap_or(0.0),
             brightness_percent: self.brightness_percent.unwrap_or(-1),

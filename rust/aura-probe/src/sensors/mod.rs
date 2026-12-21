@@ -137,6 +137,7 @@ impl SensorReader {
             foreground_cpu_percent: foreground_cpu,
             foreground_pid: i32::try_from(pid).unwrap_or(-1),
             foreground_exe: foreground.exe,
+            foreground_path: foreground.path,
             user_active: idle < 2.0,
             idle_seconds: idle,
             brightness_percent: slow
